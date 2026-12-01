@@ -64,7 +64,6 @@ function CashStatements({ cash }: { cash: Row }) {
       <div className="section-heading">
         <div>
           <h2>Cash position</h2>
-          <p>What the stores hold, and what the agency still owes the bank credit for — exact values</p>
         </div>
       </div>
       <div className="stmt-grid">
@@ -128,7 +127,6 @@ function MatchStrip() {
       <div className="section-heading">
         <div>
           <h2>POS sale bills and settlement transactions</h2>
-          <p>The two sides are checked against each other and against the exception register; a disagreement is shown, never hidden</p>
         </div>
       </div>
       <div className="strip-grid">

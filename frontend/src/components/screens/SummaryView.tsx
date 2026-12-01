@@ -109,44 +109,6 @@ export function SummaryView({ data }: { data: Summary }) {
         </div>
       </section>
       <DashPanels data={data} total={total} />
-      <div className="analytics-grid">
-        <section className="section">
-          <div className="section-heading">
-            <div>
-              <h2>Exception focus</h2>
-              <p>Open items by type</p>
-            </div>
-            <AlertTriangle size={17} />
-          </div>
-          {data.exceptions.length ? (
-            data.exceptions.slice(0, 6).map((row, i) => (
-              <div
-                className="exception-line"
-                key={i}
-                style={
-                  {
-                    "--share": `${Math.round((Number(row["value"] ?? 0) / Math.max(1, ...data.exceptions.map((r) => Number(r["value"] ?? 0)))) * 100)}%`,
-                  } as React.CSSProperties
-                }
-              >
-                <span className="exception-icon">
-                  <AlertTriangle size={15} />
-                </span>
-                <div>
-                  <strong>{label(String(row["type"]))}</strong>
-                  <small>{String(row["count"])} records</small>
-                </div>
-                <b>{money(row["value"])}</b>
-              </div>
-            ))
-          ) : (
-            <div className="empty-state">
-              <CheckCircle2 size={26} />
-              <p>No open exceptions.</p>
-            </div>
-          )}
-        </section>
-      </div>
       <SummaryTables data={data} />
       <section className="section">
         <div className="section-heading">
