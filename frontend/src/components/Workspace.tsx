@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import {
   Link,
   Outlet,
@@ -27,7 +27,6 @@ import {
   KeyRound,
 } from "lucide-react";
 import { bootstrapQuery, noticesQuery, api, type Filter, type Bootstrap, type Notice } from "../lib/api";
-import { setUnit, useUnit } from "../lib/unit";
 import { PasswordDialog } from "./screens/PasswordDialog";
 import { Button, Pill } from "./ui";
 import { toast } from "sonner";
@@ -98,9 +97,16 @@ export function Workspace() {
     cluster: "",
   });
   const [draft, setDraft] = useState(filter);
+  // no Apply button: a change to any filter refreshes the screens. Dates apply once both are set and in order (or both are empty = the run's whole range).
+  useEffect(() => {
+    if (JSON.stringify(draft) === JSON.stringify(filter)) return;
+    const datesOk = (!draft.date_from && !draft.date_to) || (!!draft.date_from && !!draft.date_to && draft.date_from <= draft.date_to);
+    if (!datesOk) return;
+    const timer = setTimeout(() => setFilter(draft), 250);
+    return () => clearTimeout(timer);
+  }, [draft, filter]);
   const [password, setPassword] = useState(false);
   const [busy, setBusy] = useState(false);
-  const unit = useUnit();
   const hier = bootstrap.hierarchy;
   const rows = hier?.stores ?? [];
   const regions = [...new Set(rows.map((r) => r.region))].sort(order);
@@ -175,28 +181,9 @@ export function Workspace() {
             ))}
         </nav>
         <main className="page">
-          <div className="page-top">
-            <div>
-              <div className="eyebrow">FINANCE WORKSPACE</div>
-              <h1>{active?.label ?? "MOP Reconciliation"}</h1>
-            </div>
-            <div className="run-stamp">
-              <span className="status-dot" />
-              {bootstrap.run_id ? `Run #${filter.run_id}` : "No completed run"}
-              <span className="dot-separator">·</span>
-              <span>{scopeText(filter, rows)}</span>
-            </div>
-          </div>
           <form
             className="filter-band"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (draft.date_from > draft.date_to) {
-                toast.error("Start date must precede end date.");
-                return;
-              }
-              setFilter(draft);
-            }}
+            onSubmit={(e) => e.preventDefault()}
           >
             {hier?.has_any ? (
               <>
@@ -288,18 +275,6 @@ export function Workspace() {
                   ))}
               </select>
             </label>
-            <div className="unit-switch" role="group" aria-label="Amounts">
-              <span>Amounts</span>
-              <button type="button" className={unit === "crore" ? "on" : ""} aria-pressed={unit === "crore"} onClick={() => setUnit(unit === "crore" ? "full" : "crore")}>
-                Crore
-              </button>
-              <button type="button" className={unit === "full" ? "on" : ""} aria-pressed={unit === "full"} onClick={() => setUnit("full")}>
-                Full amount
-              </button>
-            </div>
-            <Button type="submit">
-              Apply <ArrowUpRight size={15} />
-            </Button>
             <Button
               variant="icon"
               type="button"
@@ -311,9 +286,7 @@ export function Workspace() {
             </Button>
           </form>
           <Notices filter={filter} latestRun={bootstrap.run_id} />
-          <div key={unit}>
-            <Outlet />
-          </div>
+          <Outlet />
           {password ? (
             <PasswordDialog close={() => setPassword(false)} />
           ) : null}

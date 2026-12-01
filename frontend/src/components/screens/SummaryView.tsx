@@ -50,13 +50,6 @@ export function SummaryView({ data }: { data: Summary }) {
   const m = data.matrix;
   const total = m["total_sale"] as MatrixColumn;
   // CLAUDE.md 6.9b: matched by the SYSTEM, matched by a PERSON and asserted-but-unverified are three different figures, never one blended rate.
-  const bills = data.bills;
-  const systemValue = Number(bills?.auto.value ?? 0);
-  const systemRate =
-    Number(bills?.total.value ?? 0) > 0 ? (systemValue / Number(bills?.total.value)) * 100 : 0;
-  // CLAUDE.md 6.9a: only money NOT received is exposure; money received-but-not-billed is a different, opposite situation
-  const notReceivedN = Number(data.risk["not_received_count"] ?? 0);
-  const notReceivedV = Number(data.risk["not_received_value"] ?? 0);
   return (
     <>
       <section className="executive-band">
@@ -79,34 +72,6 @@ export function SummaryView({ data }: { data: Summary }) {
           <small>Open receivable · never written off</small>
         </div>
       </section>
-      <div className="metric-strip">
-        <Metric
-          icon={Wallet}
-          title="Collected"
-          value={money(total?.collected)}
-          detail="Within selected period"
-        />
-        <Metric
-          icon={CheckCircle2}
-          title="Matched by system"
-          value={money(systemValue)}
-          detail={`${systemRate.toFixed(2)}% of digital value · by a person: ${Number(bills?.manual.count ?? 0).toLocaleString("en-IN")} lines · asserted, unverified: ${Number(data.asserted ?? 0).toLocaleString("en-IN")}`}
-          tone="success"
-        />
-        <Metric
-          icon={AlertTriangle}
-          title="Amount not received"
-          value={money(notReceivedV)}
-          detail={`${notReceivedN.toLocaleString("en-IN")} bills raised, no payment found`}
-          tone="warning"
-        />
-        <Metric
-          icon={TrendingUp}
-          title="Digital sale"
-          value={money(data.verdict["digital_value"])}
-          detail="Existing reconciliation engine"
-        />
-      </div>
       <section className="section">
         <div className="section-heading">
           <div>
