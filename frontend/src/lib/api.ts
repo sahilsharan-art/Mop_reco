@@ -52,3 +52,7 @@ export function displayDate(v: string): string | null {
   return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}` : null;
 }
 export function display(v:unknown,key=''): string { if(v===null||v===undefined||v==='')return '—';if(typeof v==='boolean')return v?'Yes':'No';if(typeof v==='number'){ if(MONEY_KEY.test(key))return money(v); if(COUNT_KEY.test(key)&&Number.isInteger(v))return new Intl.NumberFormat('en-IN').format(v); return String(v); }if(typeof v==='string'){ const d=displayDate(v); return d ?? v; }if(typeof v==='object')return JSON.stringify(v);return String(v); }
+
+/** The exact rupee figure and its crore equivalent, whatever the Rs / Cr switch says (the drill-down panel always shows both). */
+export const fullRupees = (v: number) => FULL.format(v);
+export const croreText = (v: number) => `Rs ${(Math.abs(v) >= 1e5 || v === 0 ? CR2 : CR4).format(v / 1e7)} Cr`;

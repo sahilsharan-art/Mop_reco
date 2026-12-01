@@ -1873,3 +1873,40 @@ td.heat-neg {
 
 /* the trajectory chart is gone: Exception focus takes the full row */
 .analytics-grid { grid-template-columns: 1fr !important; }
+
+/* Click-through breakdown panel (Summary amounts) */
+.amount-link { background: none; border: 0; padding: 2px 8px; margin: -2px -8px; border-radius: 6px; color: var(--primary); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.amount-link:hover { background: color-mix(in oklab, var(--primary) 12%, transparent); text-decoration: underline; }
+.drill-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, .45); z-index: 60; display: flex; justify-content: flex-end; }
+.drill { width: min(1020px, 96vw); height: 100%; background: var(--background); box-shadow: -12px 0 40px rgba(0,0,0,.25); display: flex; flex-direction: column; }
+.drill-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 16px 22px; border-bottom: 1px solid var(--border); }
+.drill-head h2 { font-size: 18px; margin-top: 4px; }
+.drill-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted-foreground); }
+.drill-crumbs span { display: inline-flex; align-items: center; }
+.drill-crumbs button { background: none; border: 0; padding: 2px 4px; color: var(--primary); font: inherit; cursor: pointer; }
+.drill-crumbs button:disabled { color: var(--foreground); cursor: default; font-weight: 700; }
+.drill-actions { display: flex; gap: 8px; align-items: center; }
+.drill-body { flex: 1; overflow: auto; padding: 16px 22px 8px; }
+.drill-exact { border: 1px solid var(--border); border-radius: 10px; padding: 14px 18px; margin-bottom: 14px; display: grid; grid-template-columns: 1fr auto; gap: 6px 18px; background: var(--card, #fff); }
+.drill-exact > div > span { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted-foreground); }
+.drill-exact strong { font-size: 26px; font-family: ui-monospace, "JetBrains Mono", monospace; }
+.drill-crore { text-align: right; } .drill-crore b { color: var(--primary); font-family: ui-monospace, monospace; font-size: 16px; }
+.drill-exact p { grid-column: 1 / -1; margin: 0; font-size: 12px; display: flex; gap: 6px; align-items: center; color: var(--foreground); }
+.drill-exact p.muted, .drill .muted { color: var(--muted-foreground); }
+.drill-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 12px; }
+.drill-strip > div { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--card, #fff); }
+.drill-strip span { display: block; font-size: 11px; color: var(--muted-foreground); text-transform: uppercase; letter-spacing: .04em; }
+.drill-strip strong { display: block; font-size: 16px; margin-top: 2px; }
+.drill-strip small { color: var(--muted-foreground); font-size: 11px; }
+.drill-tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0; }
+.drill-tools h3 { font-size: 13px; margin-right: auto; text-transform: uppercase; letter-spacing: .04em; }
+.drill-find { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 6px; padding: 0 8px; min-height: 34px; }
+.drill-find input { border: 0; outline: 0; min-height: 30px; padding: 0; width: 160px; background: transparent; }
+.drill-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.drill-seg button { border: 0; background: transparent; padding: 7px 12px; font-size: 12px; cursor: pointer; }
+.drill-seg button.on { background: var(--primary); color: var(--primary-foreground); }
+.drill-total { text-align: right; font-size: 12px; margin: 6px 0; }
+.drill-pager { display: flex; gap: 12px; align-items: center; justify-content: flex-end; margin: 8px 0; font-size: 12px; }
+.drill-foot { position: sticky; bottom: 0; display: flex; justify-content: space-between; align-items: center; padding: 10px 0; background: var(--background); border-top: 1px solid var(--border); margin-top: 8px; }
+.bad-text { color: var(--danger, #b91c1c); font-weight: 600; }
+@media (max-width: 760px) { .drill-strip { grid-template-columns: 1fr 1fr; } .drill-exact { grid-template-columns: 1fr; } .drill-crore { text-align: left; } }

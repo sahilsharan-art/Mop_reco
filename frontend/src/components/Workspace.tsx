@@ -29,6 +29,7 @@ import {
 import { bootstrapQuery, noticesQuery, api, type Filter, type Bootstrap, type Notice } from "../lib/api";
 import { PasswordDialog } from "./screens/PasswordDialog";
 import { setUnit, useUnit } from "../lib/unit";
+import { DrillProvider } from "./Drill";
 import { Button, Pill } from "./ui";
 import { toast } from "sonner";
 /** Real regions and clusters first, then Closed, then Unassigned (the dashboard's order). */
@@ -281,9 +282,11 @@ export function Workspace() {
             </Button>
           </form>
           <Notices filter={filter} latestRun={bootstrap.run_id} />
-          <div key={unit}>
-            <Outlet />
-          </div>
+          <DrillProvider>
+            <div key={unit}>
+              <Outlet />
+            </div>
+          </DrillProvider>
           {password ? (
             <PasswordDialog close={() => setPassword(false)} />
           ) : null}

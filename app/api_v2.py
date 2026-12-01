@@ -542,6 +542,8 @@ def create_app(session_factory=None, config=None, origin=None):
     api_v2_uploads.register(app, db=db, signed_in=signed_in, cfg=cfg, factory=factory, clean=clean, prefix=PREFIX)
     import api_v2_extra
     api_v2_extra.register(app, db=db, signed_in=signed_in, cfg=cfg, clean=clean, prefix=PREFIX)
+    import api_v2_drill
+    api_v2_drill.register(app, db=db, signed_in=signed_in, cfg=cfg, clean=clean, prefix=PREFIX, period=period)
     import api_v2_gaps
     api_v2_gaps.register(app, db=db, signed_in=signed_in, cfg=cfg, factory=factory, clean=clean, prefix=PREFIX, period=period, sheet=sheet, match_state=match_state)
     return app

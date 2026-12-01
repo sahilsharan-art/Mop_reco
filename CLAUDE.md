@@ -4018,6 +4018,20 @@ which stays the truth until September is reconciled, then is extended to APR_SEP
   Tests: `test_formatting.py` (each unit, and that the exact forms never move), `test_scope_picker.py` (the toggle and that the unit is applied at page start, above the line). Deployed to 10.0.1.98 on 2026-11-28 with a restart
   (backups in `D:\Citykart_Applications\backup_pre_unit_toggle`).
 
+### 6.48 V2 Summary: click an amount to see what is behind it (2026-12-02)
+
+* **Sale** (Particulars matrix, Sale row): Total sale or Total cash -> **date-wise** (bills, digital, cash, gift voucher + credit notes, total; month filter, date search) -> click a date -> **store-wise** for that date
+  (bills, split, share %) -> click a store -> **bill-wise** (bill no, site reference, time, MOP, cashier, gateway reference, status, amount; All / Cash / UPI / Card). A breadcrumb jumps back to any level; every level exports CSV.
+  Figures come from `mop_day_agg` (the table the matrix reads), so the date-wise total equals the matrix Total sale (production run #7: 10,918,392,362.00, difference 0.00); bill lines come from the POS warehouse partition of that
+  date, status from `r1_bill_lines` plus the active manual matches. A digital bill with no match shows as UPI until matched (the matrix's provisional rule); a row with no bill number is never listed (6.13).
+* **Card / UPI / Total digital** -> **store-wise top users with MDR**: per store, the transactions, channels, gross the gateways settled, MDR %, MDR charges, GST and net settled -> click a store -> its transactions. The MDR and GST are the
+  gateways' own columns (Paytm commission / gst / settled_amount for SUCCESS ACQUIRING rows, Axis MDR / GST / NET_AMT, Bajaj Total MDR / Net Amount) - never an assumed 18% GST; Bajaj reports one MDR and no GST. Paytm modes that are neither
+  UPI nor card and Bajaj rows with no matched bill (Bajaj's own file cannot tell UPI from card) are counted and named in the panel's notes and appear in no Card / UPI figure; unclassified Bajaj appears only in Total digital.
+  The gross is the gateway's settled amount, not the POS bill sale of the matrix (production: card 500.81 M against 500.39 M, UPI 5,233.25 M against 5,233.28 M); the panel says so.
+* Code: `app/api_v2_drill.py` (read-only endpoints `/drill/sale/dates|stores|bills`, `/drill/mdr`, `/drill/mdr/transactions`; the store filter and Region / Cluster apply to every level; the level-3 store is `target_store` so it does not
+  collide with the filter's `store`), `frontend/src/components/Drill.tsx` (panel), `tests/test_v2_drill.py`. The first MDR look at the full April-November period reads the gateway files (about 27 s on production, 6.0 M rows);
+  it is cached for five minutes, so the next click is instant.
+
 ## 7. Acceptance numbers
 
 Every stage is proved against these. They come from the two workbooks already

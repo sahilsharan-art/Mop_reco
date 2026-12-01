@@ -47,9 +47,19 @@ import { useWorkspace } from "../Workspace";
 import { Button, Modal, Pill } from "../ui";
 import { label, type ScreenKind } from "../table-utils";
 import { currentUnit } from "../../lib/unit";
+import { useDrill, type Level } from "../Drill";
 export function SummaryView({ data }: { data: Summary }) {
   const m = data.matrix;
   const total = m["total_sale"] as MatrixColumn;
+  const drill = useDrill();
+  // what a click on a Sale amount opens (Collected and Receivable are not clickable)
+  const DRILL: Record<string, Level> = {
+    total_sale: { kind: "sale-dates", focus: "total" },
+    total_cash: { kind: "sale-dates", focus: "cash" },
+    upi: { kind: "mdr", mode: "upi" },
+    card: { kind: "mdr", mode: "card" },
+    total_digital: { kind: "mdr", mode: "digital" },
+  };
   // CLAUDE.md 6.9b: matched by the SYSTEM, matched by a PERSON and asserted-but-unverified are three different figures, never one blended rate.
   return (
     <>
@@ -95,7 +105,13 @@ export function SummaryView({ data }: { data: Summary }) {
                         className={`numeric ${field === "receivable" && value ? "attention-cell" : ""}`}
                         key={k}
                       >
-                        {money(value)}
+                        {field === "sale" && DRILL[k] ? (
+                          <button type="button" className="amount-link" title="Click to see what is behind this amount" onClick={() => drill.open(DRILL[k])}>
+                            {money(value)}
+                          </button>
+                        ) : (
+                          money(value)
+                        )}
                         {field === "sale" && k !== "total_sale" && typeof col?.pct === "number" ? (
                           <small className="matrix-pct">{col.pct.toFixed(1)}%</small>
                         ) : null}
