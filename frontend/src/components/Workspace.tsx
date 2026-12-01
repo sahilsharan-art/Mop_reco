@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { bootstrapQuery, noticesQuery, api, type Filter, type Bootstrap, type Notice } from "../lib/api";
 import { PasswordDialog } from "./screens/PasswordDialog";
+import { setUnit, useUnit } from "../lib/unit";
 import { Button, Pill } from "./ui";
 import { toast } from "sonner";
 /** Real regions and clusters first, then Closed, then Unassigned (the dashboard's order). */
@@ -107,6 +108,7 @@ export function Workspace() {
   }, [draft, filter]);
   const [password, setPassword] = useState(false);
   const [busy, setBusy] = useState(false);
+  const unit = useUnit();
   const hier = bootstrap.hierarchy;
   const rows = hier?.stores ?? [];
   const regions = [...new Set(rows.map((r) => r.region))].sort(order);
@@ -275,6 +277,18 @@ export function Workspace() {
                   ))}
               </select>
             </label>
+            <label className="unit-toggle" title="Show every amount in rupees or in crores">
+              <span className={unit === "full" ? "on" : ""}>₹</span>
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label="Show amounts in crores"
+                checked={unit === "crore"}
+                onChange={(e) => setUnit(e.target.checked ? "crore" : "full")}
+              />
+              <i aria-hidden="true" />
+              <span className={unit === "crore" ? "on" : ""}>Cr</span>
+            </label>
             <Button
               variant="icon"
               type="button"
@@ -286,7 +300,9 @@ export function Workspace() {
             </Button>
           </form>
           <Notices filter={filter} latestRun={bootstrap.run_id} />
-          <Outlet />
+          <div key={unit}>
+            <Outlet />
+          </div>
           {password ? (
             <PasswordDialog close={() => setPassword(false)} />
           ) : null}

@@ -1858,3 +1858,15 @@ td.heat-neg {
 /* Region / Cluster / Store and the Amounts switch make the filter band wider than its fixed grid: let it wrap. */
 .filter-band { display: flex; flex-wrap: wrap; align-items: flex-end; }
 .filter-band > label { flex: 1 1 150px; min-width: 130px; grid-column: auto; }
+
+/* The Rs / Cr switch: a toggle between the two labels */
+.unit-toggle { display: inline-flex; align-items: center; gap: 7px; padding-bottom: 6px; cursor: pointer; flex: 0 0 auto !important; min-width: 0 !important; }
+.unit-toggle > span { font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
+.unit-toggle > span.on { color: var(--foreground); }
+.unit-toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; min-height: 0; padding: 0; }
+.unit-toggle i { position: relative; width: 38px; height: 22px; border-radius: 11px; background: #c7cfdb; transition: background .15s; }
+.unit-toggle i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.3); transition: left .15s; }
+.unit-toggle input:checked + i { background: var(--primary); }
+.unit-toggle input:checked + i::after { left: 18px; }
+.unit-toggle input:focus-visible + i { outline: 2px solid var(--primary); outline-offset: 2px; }
+.matrix-pct { display: block; font-size: 11px; font-weight: 400; color: var(--muted-foreground); margin-top: 2px; }

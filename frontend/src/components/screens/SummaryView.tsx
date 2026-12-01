@@ -46,39 +46,20 @@ import {
 import { useWorkspace } from "../Workspace";
 import { Button, Modal, Pill } from "../ui";
 import { label, type ScreenKind } from "../table-utils";
+import { currentUnit } from "../../lib/unit";
 export function SummaryView({ data }: { data: Summary }) {
   const m = data.matrix;
   const total = m["total_sale"] as MatrixColumn;
   // CLAUDE.md 6.9b: matched by the SYSTEM, matched by a PERSON and asserted-but-unverified are three different figures, never one blended rate.
   return (
     <>
-      <section className="executive-band">
-        <div className="hero-intro">
-          <div className="eyebrow">COLLECTIONS OVERVIEW</div>
-          <h2>MOP Reconciliation</h2>
-          <div className="hero-status">
-            <ShieldCheck size={16} />
-            Cash reconciliation to follow
-          </div>
-        </div>
-        <div className="hero-number">
-          <span>Total sale</span>
-          <strong>{money(total?.sale)}</strong>
-          <small>Selected store and business period</small>
-        </div>
-        <div className="hero-number secondary">
-          <span>Receivable</span>
-          <strong>{money(total?.receivable)}</strong>
-          <small>Open receivable · never written off</small>
-        </div>
-      </section>
       <section className="section">
         <div className="section-heading">
           <div>
             <h2>Particulars</h2>
             <p>Sale, collected and receivable</p>
           </div>
-          <Pill>₹ · Exact values</Pill>
+          <Pill>{currentUnit() === "crore" ? "Rs Cr · rounded" : "₹ · Exact values"}</Pill>
         </div>
         <div className="table-scroll">
           <table className="matrix">
@@ -115,6 +96,9 @@ export function SummaryView({ data }: { data: Summary }) {
                         key={k}
                       >
                         {money(value)}
+                        {field === "sale" && k !== "total_sale" && typeof col?.pct === "number" ? (
+                          <small className="matrix-pct">{col.pct.toFixed(1)}%</small>
+                        ) : null}
                       </td>
                     );
                   })}
