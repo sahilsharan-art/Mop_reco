@@ -583,11 +583,25 @@ def other_type_summary(cms: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=columns)
 
 
+def negative_closing_ignored() -> dict:
+    """store -> reason, from config `r3a.negative_closing_ignored` (2026-12-01): accounts whose negative cash is understood and decided, so control (d)
+    does not count them. Empty when the config cannot be read (nothing is then ignored - the stricter reading)."""
+    try:
+        from .config import load_config
+        raw = load_config().raw or {}
+        return {str(k): str(v) for k, v in ((raw.get("r3a") or {}).get("negative_closing_ignored") or {}).items()}
+    except Exception:  # noqa: BLE001 - a config problem must make the control stricter, never looser
+        return {}
+
+
 def run_controls(sheet: pd.DataFrame, summary: pd.DataFrame,
                  opening: pd.DataFrame, dashboard_digital: float = None,
-                 cash_sale_20_july: float = 12_941_046.0) -> SheetChecks:
+                 cash_sale_20_july: float = 12_941_046.0,
+                 negative_ignored: dict = None) -> SheetChecks:
     """Every control the operator specified. A failure names the rows."""
     checks = SheetChecks()
+    if negative_ignored is None:
+        negative_ignored = negative_closing_ignored()
     if sheet.empty:
         checks.controls.append(Control("empty", "there is anything to check",
                                        False, "the sheet is empty"))
@@ -627,15 +641,23 @@ def run_controls(sheet: pd.DataFrame, summary: pd.DataFrame,
         f"{len(breaks)} break(s)" if len(breaks) else
         f"unbroken across {sheet['store'].nunique()} stores", breaks))
 
-    # (d) no negative closing balance
-    negative = (sheet[sheet["closing_balance"] < -TOLERANCE]
+    # (d) no negative closing balance. An account the operator has decided about (a closed store; a dummy billing site) is listed, not
+    # counted: its days stay in every figure and are named in the detail, so nothing is hidden (CLAUDE.md rules 4 and 5).
+    skipped = sheet[sheet["store"].isin(list(negative_ignored))] if negative_ignored else sheet.iloc[0:0]
+    counted = sheet.drop(skipped.index)
+    negative = (counted[counted["closing_balance"] < -TOLERANCE]
                 [["date", "store", "opening_balance", "cash_sale", "cash_deposit",
                   "cash_expense_income", "closing_balance"]]
                 .sort_values("closing_balance").reset_index(drop=True))
+    skipped_neg = skipped[skipped["closing_balance"] < -TOLERANCE]
+    note = ""
+    if len(skipped_neg):
+        parts = [f"{s} {int(n):,} ({negative_ignored[s]})" for s, n in skipped_neg.groupby("store").size().items()]
+        note = f"; not counted by decision: {', '.join(parts)} negative store-day(s)"
     checks.controls.append(Control(
         "d", "no negative closing balance on any store-day", negative.empty,
-        f"{len(negative)} store-day(s) hold negative cash" if len(negative)
-        else f"none across {len(sheet):,} store-days", negative))
+        (f"{len(negative)} store-day(s) hold negative cash" if len(negative)
+         else f"none across {len(counted):,} store-days") + note, negative))
 
     # (e) the estate identity
     dates = sorted(sheet["date"].unique())

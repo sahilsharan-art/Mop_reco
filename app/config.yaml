@@ -187,6 +187,12 @@ store_code_aliases:
   KGP: MKG
 
 r3a:
+  # Control (d) "no negative closing balance" does not count these accounts; their store-days stay in every figure and the control's detail names
+  # them (2026-12-01, on instruction). GPB is a closed store whose April petty cash was paid from a too-small opening; DMI_BILL is a dummy site used
+  # temporarily (one -41,337 cash entry on 15/04) whose sales will move to the main site.
+  negative_closing_ignored:
+    GPB: closed store
+    DMI_BILL: dummy site, temporary use
   # Closing cash above this at a store means cash is accumulating and not
   # being deposited. Configurable by decision; started at Rs 2,00,000.
   high_cash_threshold: 200000

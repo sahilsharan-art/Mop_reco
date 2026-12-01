@@ -553,6 +553,24 @@ def test_control_d_lists_every_negative_closing_with_store_date_and_amount():
     assert control.rows.iloc[0]["closing_balance"] == -4_900.0
 
 
+def test_control_d_does_not_count_an_ignored_account_but_names_it_and_still_counts_every_other_store():
+    """2026-12-01: GPB (closed) and DMI_BILL (dummy site) are decided; their negative days are listed, never hidden, and a real store still fails."""
+    table = sheet_for(
+        opening([("ABD", 100.0), ("GPB", 100.0)]),
+        ptc_frame=ptc([("2026-07-01", "GPB", -5_000.0, True)]))
+    checks = ss.run_controls(table, ss.summarise_by_date(table), None, dashboard_digital=0.0, negative_ignored={"GPB": "closed store"})
+    d = checks.get("d")
+    assert d.holds and "not counted by decision: GPB" in d.detail and "closed store" in d.detail
+    assert (table[table["store"] == "GPB"]["closing_balance"] < 0).any()          # the figures themselves are untouched
+    broken = sheet_for(
+        opening([("ABD", 100.0), ("GPB", 100.0)]),
+        ptc_frame=ptc([("2026-07-01", "GPB", -5_000.0, True), ("2026-07-01", "ABD", -9_000.0, True)]))
+    d2 = ss.run_controls(broken, ss.summarise_by_date(broken), None, dashboard_digital=0.0, negative_ignored={"GPB": "closed store"}).get("d")
+    assert not d2.holds and list(d2.rows["store"].unique()) == ["ABD"]            # another store's negative cash still fails the control
+    strict = ss.run_controls(table, ss.summarise_by_date(table), None, dashboard_digital=0.0, negative_ignored={}).get("d")
+    assert not strict.holds                                                       # with nothing ignored it is exactly as before
+
+
 def test_control_e_is_the_estate_identity(two_days):
     checks = ss.run_controls(two_days, ss.summarise_by_date(two_days), None,
                              dashboard_digital=float(two_days["digital_sale"].sum()))
