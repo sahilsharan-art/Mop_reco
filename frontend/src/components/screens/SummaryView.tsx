@@ -107,84 +107,9 @@ export function SummaryView({ data }: { data: Summary }) {
             </tbody>
           </table>
         </div>
-        <details className="adjustments">
-          <summary>Adjustments and data controls</summary>
-          <dl>
-            {[
-              "gift_voucher_redeemed",
-              "credit_note_issued",
-              "credit_note_received",
-              "provisional_upi_amount",
-              "provisional_upi_bills",
-            ].map((k) => (
-              <div key={k}>
-                <dt>{label(k)}</dt>
-                <dd>{display(m[k], k)}</dd>
-              </div>
-            ))}
-          </dl>
-          {Array.isArray(m["controls"])
-            ? m["controls"].map((v, i) => <p key={i}>{display(v)}</p>)
-            : null}
-        </details>
       </section>
-      <div className="workspace-shortcuts">
-        <Link to="/matching">Resolve payment matches →</Link>
-        <Link to="/tasks">Review store replies →</Link>
-        <Link to="/runs">Run history →</Link>
-        <Link to="/exceptions">Open exception register →</Link>
-      </div>
       <DashPanels data={data} total={total} />
       <div className="analytics-grid">
-        <section className="section">
-          <div className="section-heading">
-            <div>
-              <h2>Digital collection trajectory</h2>
-              <p>Actual sale and unmatched value by business date</p>
-            </div>
-          </div>
-          {data.trend.length ? (
-            <div className="chart">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={data.trend}>
-                  <CartesianGrid vertical={false} stroke="var(--border)" />
-                  <XAxis
-                    dataKey="business_date"
-                    tick={{ fontSize: 12, fill: "var(--muted-foreground)" }}
-                    tickLine={false}
-                    axisLine={false}
-                  />
-                  <YAxis
-                    tickFormatter={(v) => `${Number(v) / 100000}L`}
-                    tick={{ fontSize: 12, fill: "var(--muted-foreground)" }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <Tooltip formatter={(v) => money(Number(v))} />
-                  <Area
-                    type="monotone"
-                    dataKey="digital_value"
-                    stroke="var(--primary)"
-                    fill="var(--primary-tint)"
-                    strokeWidth={2}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="unmatched_value"
-                    stroke="var(--warning)"
-                    fill="var(--warning-tint)"
-                    strokeWidth={2}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          ) : (
-            <div className="empty-state chart-empty">
-              <TrendingUp size={26} />
-              <p>No bill-level trend for this period yet.</p>
-            </div>
-          )}
-        </section>
         <section className="section">
           <div className="section-heading">
             <div>
@@ -321,14 +246,8 @@ function DashPanels({
   ];
   const riskT = risk.reduce((a, b) => a + Math.abs(b.v), 0) || 1;
   const top = data.exceptions[0];
-  const insight = `${coll.toFixed(1)}% of sale is collected; ${money(rec)} still receivable.${top ? ` Largest exception bucket: ${label(String(top["type"]))} at ${money(top["value"])}.` : ""}`;
   return (
     <>
-      <div className="insight-ribbon">
-        <Sparkles size={16} />
-        <b>Executive Briefing</b>
-        <span>{insight}</span>
-      </div>
       <div className="dash-grid">
         <section className="dash-card">
           <div className="section-heading">

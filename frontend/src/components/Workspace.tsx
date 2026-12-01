@@ -258,25 +258,6 @@ export function Workspace() {
                 }
               />
             </label>
-            <label>
-              <span>Reconciliation run</span>
-              <select
-                aria-label="Reconciliation run"
-                value={draft.run_id}
-                onChange={(e) =>
-                  // another run covers other dates: empty dates mean that run's own whole range, never the previous run's dates
-                  setDraft({ ...draft, run_id: e.target.value, date_from: "", date_to: "" })
-                }
-              >
-                {bootstrap.runs
-                  .filter((r) => r["status"] === "completed")
-                  .map((r) => (
-                    <option key={String(r["id"])} value={String(r["id"])}>
-                      Run #{String(r["id"])}
-                    </option>
-                  ))}
-              </select>
-            </label>
             <label className="unit-toggle" title="Show every amount in rupees or in crores">
               <span className={unit === "full" ? "on" : ""}>₹</span>
               <input
