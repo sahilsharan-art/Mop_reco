@@ -193,7 +193,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix):
                         "file": r.original_file_name, "rows": r.row_count, "from": r.date_range_start, "to": r.date_range_end,
                         "size_bytes": r.size_bytes, "uploaded_by": r.uploaded_by, "status": r.status, "stats": read,
                         "stats_error": r.stats_error, "in_use_by_run": up.used_by_run(s, r.stored_path) if r.status == "stored" else None,
-                        "withdrawn_by": r.deleted_by, "withdrawn_at": r.deleted_at})
+                        "withdrawn_by": r.deleted_by, "withdrawn_at": r.deleted_at, "note": getattr(r, "note", None)})
         return clean({"rows": out, "total": total})
 
     compare_lock = threading.Lock()

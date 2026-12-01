@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { api, display, money, type Row } from "../../lib/api";
 import { Button, Modal, Pill } from "../ui";
 import { Collapsible, Grid, Pager, type Col } from "./shared";
+import { SpecialUploads } from "./SpecialUploads";
 
 const n0 = (v: unknown) => Number(v ?? 0).toLocaleString("en-IN");
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -48,6 +49,7 @@ export function UploadsPage() {
         )}
       </section>
       {sources.data && grid.data ? <UploadForm sources={sources.data.sources} months={grid.data.months} source={source} setSource={setSource} month={month} setMonth={setMonth} done={refresh} /> : null}
+      <SpecialUploads />
       <History sources={sources.data?.sources ?? []} months={grid.data?.months ?? []} refreshAll={refresh} />
       <Compare />
     </>
@@ -279,6 +281,11 @@ function History({ sources, months, refreshAll }: { sources: Source[]; months: s
           <span>
             <Pill>Withdrawn</Pill> <small className="muted">{String(r["withdrawn_by"] ?? "")}</small>
           </span>
+        ) : r["status"] !== "stored" ? (
+          // a customer-refund workbook or a store master: no file is kept (bank details / a master saved as a version), so nothing to withdraw
+          <span>
+            <Pill tone={r["status"] === "recorded" ? "success" : "neutral"}>{String(r["status"])}</Pill> <small className="muted">{String(r["note"] ?? "")}</small>
+          </span>
         ) : (
           <Button variant="secondary" aria-label={`Withdraw ${r["file"]}`} onClick={() => setWithdraw(r)}>
             <Trash2 size={14} />
@@ -309,7 +316,7 @@ function History({ sources, months, refreshAll }: { sources: Source[]; months: s
           ))}
         </select>
         <select aria-label="Status" value={status} onChange={(e) => { setStatus(e.target.value); setOffset(0); }}>
-          <option value="">Stored and withdrawn</option>
+          <option value="">Everything</option>
           <option value="stored">Stored</option>
           <option value="deleted">Withdrawn</option>
         </select>

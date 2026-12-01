@@ -1,8 +1,9 @@
 import { queryOptions } from '@tanstack/react-query';
 export type Row = Record<string, unknown>;
 export interface User { id: number; username: string; display_name: string; role: 'admin' | 'user'; active: boolean; must_change_password: boolean; }
-export interface Bootstrap { user: User; run_id: number | null; date_from: string; date_to: string; stores: string[]; runs: Row[]; masters: { key: string; title: string }[]; sources: { key: string; title: string; extensions: string[]; month_specific: boolean; note: string }[]; }
-export interface Filter { run_id: string; date_from: string; date_to: string; store: string; }
+export interface Bootstrap { user: User; run_id: number | null; date_from: string; date_to: string; stores: string[]; hierarchy?: Hierarchy; runs: Row[]; masters: { key: string; title: string }[]; sources: { key: string; title: string; extensions: string[]; month_specific: boolean; note: string }[]; }
+export interface Filter { run_id: string; date_from: string; date_to: string; store: string; region: string; cluster: string; }
+export interface Hierarchy { has_any: boolean; stores: { store: string; region: string; cluster: string }[]; }
 export interface TableData { rows: Row[]; total?: number; value?: number; groups?: Record<'not_received' | 'received_not_billed', Count>; summary?: Row; fields?: string[]; version?: number | null; in_database?: boolean; history?: Row[]; }
 export interface MatrixColumn { sale: number; collected: number; receivable: number; pct: number | null; }
 export interface Count { count: number; value: number; }
@@ -28,7 +29,11 @@ export const screenQuery = (path:string, pollMs = 0) => queryOptions({queryKey:[
 export const apiQuery = <T,>(path: string, enabled = true) => queryOptions({queryKey:['screen',path],queryFn:()=>api<T>(path),retry:false,staleTime:120000,enabled});
 export const noticesQuery = (filter: Filter) => queryOptions({queryKey:['notices',params(filter)],queryFn:()=>api<{run_id:number;notices:Notice[]}>('/notices?'+params(filter)),retry:false,staleTime:120000});
 export async function download(path:string) { const response=await fetch('/api/mop'+path,{credentials:'same-origin'}); if(!response.ok) { const body=await response.json().catch(()=>null); throw new ApiError(response.status,body?.detail??'Export failed.'); } const url=URL.createObjectURL(await response.blob());const a=document.createElement('a');a.href=url;a.download=response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]??'mop-export.xlsx';a.click();URL.revokeObjectURL(url); }
-export const money = (v:unknown) => typeof v==='number'?new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(v):'—';
+import { currentUnit } from './unit';
+const FULL = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2});
+const CRORE = new Intl.NumberFormat('en-IN',{minimumFractionDigits:4,maximumFractionDigits:4});
+/** Every displayed rupee figure follows the Amounts switch (Crore / Full amount, CLAUDE.md 6.47). Exports and the API stay exact; only the display changes. */
+export const money = (v:unknown) => typeof v!=='number'?'—':currentUnit()==='crore'?`₹${CRORE.format(v/1e7)} Cr`:FULL.format(v);
 const MONEY_KEY = /amount|sale|received|receivable|balance|deposit|expense|value|threshold|collected|voucher|credit_note|exposure/i;
 const COUNT_KEY = /(^|_)(count|records|rows|lines|bills|total|matched|unmatched|n)$|^(row_count|size_bytes|bill_lines)$/i;
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;

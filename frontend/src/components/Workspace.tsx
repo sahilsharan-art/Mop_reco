@@ -27,9 +27,13 @@ import {
   KeyRound,
 } from "lucide-react";
 import { bootstrapQuery, noticesQuery, api, type Filter, type Bootstrap, type Notice } from "../lib/api";
+import { setUnit, useUnit } from "../lib/unit";
 import { PasswordDialog } from "./screens/PasswordDialog";
 import { Button, Pill } from "./ui";
 import { toast } from "sonner";
+/** Real regions and clusters first, then Closed, then Unassigned (the dashboard's order). */
+const rank = (x: string) => (x === "Unassigned" ? 2 : x === "Closed" ? 1 : 0);
+const order = (a: string, b: string) => rank(a) - rank(b) || a.localeCompare(b, undefined, { numeric: true });
 const nav = [
   { to: "/summary", label: "Summary", icon: LayoutDashboard },
   { to: "/tasks", label: "Store Task", icon: ListChecks },
@@ -90,10 +94,21 @@ export function Workspace() {
     date_from: bootstrap.date_from,
     date_to: bootstrap.date_to,
     store: "",
+    region: "",
+    cluster: "",
   });
   const [draft, setDraft] = useState(filter);
   const [password, setPassword] = useState(false);
   const [busy, setBusy] = useState(false);
+  const unit = useUnit();
+  const hier = bootstrap.hierarchy;
+  const rows = hier?.stores ?? [];
+  const regions = [...new Set(rows.map((r) => r.region))].sort(order);
+  const clusters = [...new Set(rows.filter((r) => !draft.region || r.region === draft.region).map((r) => r.cluster))].sort(order);
+  const storeList = rows
+    .filter((r) => (!draft.region || r.region === draft.region) && (!draft.cluster || r.cluster === draft.cluster))
+    .map((r) => r.store);
+  const storeChoices = hier?.has_any ? storeList : bootstrap.stores;
   const qc = useQueryClient();
   const navigate = useNavigate();
   const path = useRouterState({ select: (s) => s.location.pathname });
@@ -169,7 +184,7 @@ export function Workspace() {
               <span className="status-dot" />
               {bootstrap.run_id ? `Run #${filter.run_id}` : "No completed run"}
               <span className="dot-separator">·</span>
-              <span>{filter.store || "All stores"}</span>
+              <span>{scopeText(filter, rows)}</span>
             </div>
           </div>
           <form
@@ -183,6 +198,38 @@ export function Workspace() {
               setFilter(draft);
             }}
           >
+            {hier?.has_any ? (
+              <>
+                <label>
+                  <span>
+                    <Store size={13} /> Region
+                  </span>
+                  <select
+                    aria-label="Region filter"
+                    value={draft.region}
+                    onChange={(e) => setDraft({ ...draft, region: e.target.value, cluster: "", store: "" })}
+                  >
+                    <option value="">All regions</option>
+                    {regions.map((r) => (
+                      <option key={r}>{r}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>Cluster</span>
+                  <select
+                    aria-label="Cluster filter"
+                    value={draft.cluster}
+                    onChange={(e) => setDraft({ ...draft, cluster: e.target.value, store: "" })}
+                  >
+                    <option value="">All clusters</option>
+                    {clusters.map((c) => (
+                      <option key={c}>{c}</option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            ) : null}
             <label>
               <span>
                 <Store size={13} /> Store
@@ -193,7 +240,7 @@ export function Workspace() {
                 onChange={(e) => setDraft({ ...draft, store: e.target.value })}
               >
                 <option value="">All stores</option>
-                {bootstrap.stores.map((s) => (
+                {storeChoices.map((s) => (
                   <option key={s}>{s}</option>
                 ))}
               </select>
@@ -241,6 +288,15 @@ export function Workspace() {
                   ))}
               </select>
             </label>
+            <div className="unit-switch" role="group" aria-label="Amounts">
+              <span>Amounts</span>
+              <button type="button" className={unit === "crore" ? "on" : ""} aria-pressed={unit === "crore"} onClick={() => setUnit(unit === "crore" ? "full" : "crore")}>
+                Crore
+              </button>
+              <button type="button" className={unit === "full" ? "on" : ""} aria-pressed={unit === "full"} onClick={() => setUnit("full")}>
+                Full amount
+              </button>
+            </div>
             <Button type="submit">
               Apply <ArrowUpRight size={15} />
             </Button>
@@ -255,7 +311,9 @@ export function Workspace() {
             </Button>
           </form>
           <Notices filter={filter} latestRun={bootstrap.run_id} />
-          <Outlet />
+          <div key={unit}>
+            <Outlet />
+          </div>
           {password ? (
             <PasswordDialog close={() => setPassword(false)} />
           ) : null}
@@ -263,4 +321,13 @@ export function Workspace() {
       </div>
     </Context.Provider>
   );
+}
+
+/** The scope in words, beside the run stamp: "All stores", "ABD", "Cluster X, 12 stores", "Region Y, 48 stores". */
+function scopeText(f: Filter, rows: { store: string; region: string; cluster: string }[]): string {
+  if (f.store) return f.store;
+  const n = rows.filter((r) => (!f.region || r.region === f.region) && (!f.cluster || r.cluster === f.cluster)).length;
+  if (f.cluster) return `Cluster ${f.cluster}, ${n} stores`;
+  if (f.region) return `Region ${f.region}, ${n} stores`;
+  return "All stores";
 }

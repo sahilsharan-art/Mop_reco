@@ -22,6 +22,7 @@ from mop_reco import exception_tables as et
 from mop_reco import float_tracker as floats
 from mop_reco import manual_match as mm
 from mop_reco import queries as q
+from mop_reco import store_scope
 from mop_reco import store_sheet as ss
 from mop_reco import store_sheet_source as source
 from mop_reco import table_upload as tu
@@ -205,7 +206,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
         run, lo, hi, st = p
         shown = float_view(float_full(s, p), view)
         result = build_export(shown, ExportMeta(run_id=run.id, run_timestamp=run.started_at, date_from=lo, date_to=hi,
-                                                filters={"store": st or "All stores", "show": view}, title="Float"))
+                                                filters={"store": store_scope.label(st).capitalize(), "show": view}, title="Float"))
         mime = "text/csv" if result.fmt == "csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         return Response(result.data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{result.filename}"'})
 
@@ -255,7 +256,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
         run, lo, hi, st = p
         frame = q.matched_bills_export(s, run.id, lo, hi, st)
         result = build_export(frame, ExportMeta(run_id=run.id, run_timestamp=run.started_at, date_from=lo, date_to=hi,
-                                                filters={"store": st or "All stores"}, value_column="amount", title="Matched bills"))
+                                                filters={"store": store_scope.label(st).capitalize()}, value_column="amount", title="Matched bills"))
         mime = "text/csv" if result.fmt == "csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         return Response(result.data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{result.filename}"'})
 
@@ -327,7 +328,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
             title = "Exception transactions"
         frame = et.export_view(frame, cols, title)
         result = build_export(frame, ExportMeta(run_id=run.id, run_timestamp=run.started_at, date_from=lo, date_to=hi,
-                                                filters={"store": st or "All stores", "show": status or "Open and under investigation"},
+                                                filters={"store": store_scope.label(st).capitalize(), "show": status or "Open and under investigation"},
                                                 value_column="amount", title=title))
         mime = "text/csv" if result.fmt == "csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         return Response(result.data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{result.filename}"'})

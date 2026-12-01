@@ -10,7 +10,7 @@ import pandas as pd
 from fastapi import Depends, HTTPException, UploadFile, File, Form, Response, Query
 from pydantic import BaseModel, Field
 from typing import Literal
-from mop_reco import manual_match as mm, refunds, cms_blocks as cms, masters_db as masters
+from mop_reco import manual_match as mm, refunds, cms_blocks as cms, masters_db as masters, store_scope
 from mop_reco import queries as queries, runs, run_coverage as coverage, masters as master_files
 from mop_reco.db import ManualMatch, ManualMatchEvent, Run, AppSetting, CmsOverride
 
@@ -97,7 +97,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet):
         if frame.empty:return frame
         if 'business_date' in frame:
             frame=frame[(frame['business_date'].astype(str)>=str(p[1]))&(frame['business_date'].astype(str)<=str(p[2]))]
-        if p[3] and 'store' in frame:frame=frame[frame['store']==p[3]]
+        if p[3] and 'store' in frame:frame=frame[store_scope.mask(frame['store'],p[3])]
         return frame
     def match_validation(s,data):
         writable(s,data.run_id)
@@ -130,7 +130,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet):
     def parked(p=Depends(period),u=Depends(signed_in),s=Depends(db),offset:int=Query(default=0,ge=0),limit:int=Query(default=50,ge=1,le=500)):
         from mop_reco.db import ParkedBillLine
         rows=s.query(ParkedBillLine).filter(ParkedBillLine.run_id==p[0].id,ParkedBillLine.business_date>=str(p[1]),ParkedBillLine.business_date<=str(p[2]))
-        if p[3]:rows=rows.filter(ParkedBillLine.store==p[3])
+        if p[3]:rows=rows.filter(store_scope.clause(ParkedBillLine.store,p[3]))
         total=rows.count();records=[{k:getattr(r,k) for k in ['id','business_date','store','bill_no','mop','amount','axis_ref','awaiting_source','reason']} for r in rows.order_by(ParkedBillLine.id).offset(offset).limit(limit).all()]
         return clean({'rows':records,'total':total})
     @app.get(prefix+'/matching')
@@ -139,7 +139,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet):
         model=BillLine if register=='bills' else ManualMatch
         rows=s.query(model).filter(model.business_date>=str(p[1]),model.business_date<=str(p[2]))
         if register=='bills':rows=rows.filter(model.run_id==p[0].id)
-        if p[3]:rows=rows.filter(model.store==p[3])
+        if p[3]:rows=rows.filter(store_scope.clause(model.store,p[3]))
         if search:
             from sqlalchemy import or_
             rows=rows.filter(or_(model.bill_no.contains(search,autoescape=True),model.store.contains(search,autoescape=True)))
@@ -278,11 +278,11 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet):
         history.insert(0,'id',[r.id for r in s.query(CmsOverride).order_by(CmsOverride.id).all()])
         if p[3]:
             for frame,column in [(blocks,'STORE NAME'),(history,'store')]:
-                if not frame.empty and column in frame:frame.drop(frame[frame[column]!=p[3]].index,inplace=True)
+                if not frame.empty and column in frame:frame.drop(frame[~store_scope.mask(frame[column],p[3])].index,inplace=True)
         return clean({'rows':blocks,'overrides':history,'controls':cms.block_controls(effective,str(p[1]),str(p[2]))})
     @app.get(prefix+'/cms/remarks')
     def cms_remarks(p=Depends(period),u=Depends(signed_in),s=Depends(db)):
-        rows=[{'store':store,'remark':vals[0],'remark_by':vals[1],'remark_at':vals[2]} for store,vals in cms.remarks_for(s,str(p[1]),str(p[2])).items() if not p[3] or p[3]==store]
+        rows=[{'store':store,'remark':vals[0],'remark_by':vals[1],'remark_at':vals[2]} for store,vals in cms.remarks_for(s,str(p[1]),str(p[2])).items() if not p[3] or store_scope.contains(p[3],store)]
         return clean({'rows':rows})
     @app.get(prefix+'/cms/remarks/history')
     def cms_remark_history(store:str,p=Depends(period),u=Depends(signed_in),s=Depends(db)):
@@ -440,9 +440,9 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet):
         excluded=bundle.excluded
         contribution=bundle.contribution
         if p[3]:
-            frame=frame[frame['store']==p[3]].copy()
-            if 'store' in excluded:excluded=excluded[excluded['store']==p[3]].copy()
-            if 'store' in contribution:contribution=contribution[contribution['store']==p[3]].copy()
+            frame=frame[store_scope.mask(frame['store'],p[3])].copy()
+            if 'store' in excluded:excluded=excluded[store_scope.mask(excluded['store'],p[3])].copy()
+            if 'store' in contribution:contribution=contribution[store_scope.mask(contribution['store'],p[3])].copy()
         summary=ss.summarise_by_date(frame)
-        data=build_workbook(frame,summary,excluded,run_id=(f"{p[0].id} (store {p[3]}; Checks cover the whole run)" if p[3] else p[0].id),run_timestamp=p[0].started_at,date_from=p[1],date_to=p[2],checks=bundle.checks,summary_by_store=ss.summarise_by_store(frame),grand_total=ss.grand_total_row(frame),contribution=contribution,other_types=bundle.other_types)
+        data=build_workbook(frame,summary,excluded,run_id=(f"{p[0].id} ({store_scope.label(p[3])}; Checks cover the whole run)" if p[3] else p[0].id),run_timestamp=p[0].started_at,date_from=p[1],date_to=p[2],checks=bundle.checks,summary_by_store=ss.summarise_by_store(frame),grand_total=ss.grand_total_row(frame),contribution=contribution,other_types=bundle.other_types)
         return Response(data,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename="store-sheet.xlsx"'})

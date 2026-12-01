@@ -1854,3 +1854,11 @@ td.heat-neg {
   align-items: flex-end;
   margin: 12px 0;
 }
+
+/* Region / Cluster / Store and the Amounts switch make the filter band wider than its fixed grid: let it wrap. */
+.filter-band { display: flex; flex-wrap: wrap; align-items: flex-end; }
+.filter-band > label { flex: 1 1 150px; min-width: 130px; grid-column: auto; }
+.unit-switch { display: flex; align-items: center; gap: 4px; padding-bottom: 2px; }
+.unit-switch > span { font-size: 11px; color: var(--muted-foreground); margin-right: 4px; }
+.unit-switch button { min-height: 33px; padding: 6px 11px; font-size: 12px; border: 1px solid var(--border); background: var(--card, #fff); color: var(--foreground); border-radius: 6px; cursor: pointer; }
+.unit-switch button.on { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }

@@ -28,6 +28,7 @@ from mop_reco import auth, queries as q, exceptions, store_tasks as tasks, maste
 from mop_reco import store_sheet_source as source, float_tracker as floats, run_coverage as rc, manual_match as mm
 import api_v2_notices as notices
 from mop_reco import store_sheet as store_sheet_mod
+from mop_reco import store_scope
 from mop_reco.db import get_session, init_db, Run, StoreDayAgg, AppUser, StoreTask, Exception_, UploadedFile, ManualMatch
 from mop_reco.config import load_config
 from mop_reco.export import build_export, ExportMeta
@@ -180,7 +181,23 @@ def create_app(session_factory=None, config=None, origin=None):
             raise HTTPException(403, 'Administrator access required.')
         return u
 
-    def resolve_period(s, date_from, date_to, store, run_id):
+    def resolve_scope(s, run, store, region, cluster):
+        """The Region -> Cluster -> Store filter (CLAUDE.md 6.46): None, one store code, or a tuple of stores. A named store wins; otherwise a
+        cluster, otherwise a region. A region / cluster with no store in this run is refused - never read as 'all stores'."""
+        if not (region or cluster) or store:
+            return store_scope.normalize(store or None)
+        loaded = [r[0] for r in s.query(StoreDayAgg.store).filter(StoreDayAgg.run_id == run.id).distinct().all()]
+        try:
+            hierarchy = store_scope.Hierarchy.from_rows(masters.current_rows(s, 'store'))
+        except Exception:  # noqa: BLE001 - a master that cannot be read must not take every screen down
+            LOG.warning('store hierarchy could not be read', exc_info=True)
+            hierarchy = store_scope.Hierarchy()
+        codes = hierarchy.stores(region, cluster, loaded)
+        if not codes:
+            raise HTTPException(409, f'No store of run #{run.id} is in {"cluster " + cluster if cluster else "region " + str(region)}. Choose another or clear the filter.')
+        return store_scope.normalize(codes)
+
+    def resolve_period(s, date_from, date_to, store, run_id, region=None, cluster=None):
         # Run.notes is about 1.4 MB per run: it is deferred here and only read by the notices that need it
         light = s.query(Run).options(defer(Run.notes))
         run = light.filter(Run.id == run_id).first() if run_id else light.filter(Run.status == 'completed').order_by(Run.id.desc()).first()
@@ -193,16 +210,16 @@ def create_app(session_factory=None, config=None, origin=None):
         hi = date_to or date.fromisoformat(dates[-1])
         if lo > hi:
             raise HTTPException(422, 'Start date must be on or before end date.')
-        return run, lo, hi, store or None, (date.fromisoformat(dates[0]), date.fromisoformat(dates[-1]))
+        return run, lo, hi, resolve_scope(s, run, store, region, cluster), (date.fromisoformat(dates[0]), date.fromisoformat(dates[-1]))
 
     def period_any(u=Depends(signed_in), date_from: date | None = None, date_to: date | None = None, store: str | None = None,
-                   run_id: int | None = None, s=Depends(db)):
+                   run_id: int | None = None, region: str | None = None, cluster: str | None = None, s=Depends(db)):
         """The period exactly as asked, even when it lies outside the run (the notices endpoint says so instead of failing)."""
-        return resolve_period(s, date_from, date_to, store, run_id)[:4]
+        return resolve_period(s, date_from, date_to, store, run_id, region, cluster)[:4]
 
     def period(u=Depends(signed_in), date_from: date | None = None, date_to: date | None = None, store: str | None = None,
-               run_id: int | None = None, s=Depends(db)):
-        run, lo, hi, st, (first, last) = resolve_period(s, date_from, date_to, store, run_id)
+               run_id: int | None = None, region: str | None = None, cluster: str | None = None, s=Depends(db)):
+        run, lo, hi, st, (first, last) = resolve_period(s, date_from, date_to, store, run_id, region, cluster)
         if rc.entirely_outside(first, last, lo, hi):
             # CLAUDE.md 6.24: 'not reconciled' is said, never shown as an empty grid or a row of zeros
             raise HTTPException(409, f'Run #{run.id} covers {first:%d/%m/%Y} to {last:%d/%m/%Y}. The period you chose is not reconciled; run it from Upload first.')
@@ -213,7 +230,7 @@ def create_app(session_factory=None, config=None, origin=None):
         query = s.query(StoreDayAgg.id).filter(StoreDayAgg.run_id == run.id,
                 StoreDayAgg.business_date >= lo.isoformat(), StoreDayAgg.business_date <= hi.isoformat())
         if st:
-            query = query.filter(StoreDayAgg.store == st)
+            query = query.filter(store_scope.clause(StoreDayAgg.store, st))
         if query.first() is None:
             # Never invoke load_fast's slow fallback, which can read raw files on page load.
             raise HTTPException(409, 'No precomputed store-day data for this selection. Choose a covered period or run the existing reconciliation pipeline.')
@@ -263,6 +280,17 @@ def create_app(session_factory=None, config=None, origin=None):
                              keep_token_hash=auth.token_hash_of(request.cookies.get(SESSION_COOKIE, '')))
         return user_dto(user)
 
+    def store_hierarchy_dto(s, loaded):
+        """store -> region / cluster for the filter (6.46). A blank one is Unassigned and a store the active-store file dropped is Closed; both are kept."""
+        try:
+            h = store_scope.Hierarchy.from_rows(masters.current_rows(s, 'store'))
+        except Exception:  # noqa: BLE001
+            LOG.warning('store hierarchy could not be read', exc_info=True)
+            h = store_scope.Hierarchy()
+        return {'has_any': h.has_any,
+                'stores': [{'store': c, 'region': h.region_of.get(c, store_scope.UNASSIGNED), 'cluster': h.cluster_of.get(c, store_scope.UNASSIGNED)}
+                           for c in sorted(loaded)]}
+
     @app.get(PREFIX + '/bootstrap')
     def bootstrap(u=Depends(signed_in), s=Depends(db)):
         runs = s.query(Run).options(defer(Run.notes)).order_by(Run.id.desc()).limit(50).all()
@@ -273,6 +301,7 @@ def create_app(session_factory=None, config=None, origin=None):
                     'current_stage': r.current_stage, 'progress_detail': r.progress_detail} for r in runs],
                 'run_id': completed.id if completed else None, 'date_from': dates[0] if dates else '',
                 'date_to': dates[-1] if dates else '', 'stores': [r[0] for r in stores],
+                'hierarchy': store_hierarchy_dto(s, [r[0] for r in stores]),
                 'masters': [{'key': k, 'title': masters.TITLES[k]} for k in masters.MASTER_FIELDS],
                 'sources': [{'key': x.key, 'title': x.display_name, 'extensions': list(x.extensions),
                              'month_specific': x.month_specific, 'note': x.note} for x in upload_tools.uploadable_specs(s, cfg())]}
@@ -498,7 +527,7 @@ def create_app(session_factory=None, config=None, origin=None):
         elif kind == 'float': frame = float_frame(s, p)
         elif kind == 'tasks': frame = tasks.tasks_all(s, date.today(), date_from=lo, date_to=hi, store=st, search=search or None, statuses=[status] if status else None)
         else: frame = q.exception_export(s, lo, hi, st, exception_types(s), statuses=(status,) if status else None).drop(columns=['detail', 'exception_key'], errors='ignore')
-        filters = {'store': st or 'All stores', 'status': status or 'Default'}
+        filters = {'store': store_scope.label(st).capitalize(), 'status': status or 'Default'}
         if kind == 'tasks':
             filters['search'] = search       # only tasks are filtered by search on the server; the other grids are searched on screen only
         value_column = {'exceptions': 'amount'}.get(kind)
@@ -511,6 +540,8 @@ def create_app(session_factory=None, config=None, origin=None):
     register(app, db=db, signed_in=signed_in, cfg=cfg, factory=factory, clean=clean, prefix=PREFIX, period=period, sheet=sheet)
     import api_v2_uploads
     api_v2_uploads.register(app, db=db, signed_in=signed_in, cfg=cfg, factory=factory, clean=clean, prefix=PREFIX)
+    import api_v2_extra
+    api_v2_extra.register(app, db=db, signed_in=signed_in, cfg=cfg, clean=clean, prefix=PREFIX)
     import api_v2_gaps
     api_v2_gaps.register(app, db=db, signed_in=signed_in, cfg=cfg, factory=factory, clean=clean, prefix=PREFIX, period=period, sheet=sheet, match_state=match_state)
     return app
