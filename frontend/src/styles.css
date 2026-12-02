@@ -1916,3 +1916,49 @@ td.heat-neg {
 .drill-break h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; color: var(--muted-foreground); }
 .drill-break-row { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border-top: 1px solid var(--border); font-size: 13px; }
 .drill-break-row:first-of-type { border-top: 0; }
+
+/* The supplied brand banner (logo, title and subtitle are in the artwork; the signed-in name, role and buttons stay live text). */
+/* Three layers so the artwork keeps its shape at any window width: the logo and title at the left, the red stripe and graph at the right,
+   and a one-pixel strip of the plain navy between them stretched to fill whatever width is left over. */
+.brand-bar {
+  background:
+    url("./assets/brand-left.png") left center / auto 100% no-repeat,
+    url("./assets/brand-right.png") right center / auto 100% no-repeat,
+    url("./assets/brand-fill.png") center / 100% 100% no-repeat,
+    #012e68;
+  min-height: 56px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.brand-bar .account-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+}
+.brand-bar .account .pill {
+  gap: 6px;
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #fff;
+  font-weight: 500;
+}
+.brand-bar .account .pill::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #3ddc84;
+}
+.brand-bar .identity > * {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .brand-bar {
+    min-height: 52px;
+  }
+}
