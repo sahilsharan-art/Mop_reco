@@ -52,13 +52,28 @@ export function SummaryView({ data }: { data: Summary }) {
   const m = data.matrix;
   const total = m["total_sale"] as MatrixColumn;
   const drill = useDrill();
-  // what a click on a Sale amount opens (Collected and Receivable are not clickable)
-  const DRILL: Record<string, Level> = {
-    total_sale: { kind: "sale-dates", focus: "total" },
-    total_cash: { kind: "sale-dates", focus: "cash" },
-    upi: { kind: "mdr", mode: "upi" },
-    card: { kind: "mdr", mode: "card" },
-    total_digital: { kind: "mdr", mode: "digital" },
+  // what a click on a cell opens (a cell with nothing behind it - a nil receivable - is not a link)
+  const panel = (name: string, query: Record<string, string> = {}, crumb?: string): Level => ({ kind: "panel", panel: name, query, crumb });
+  const DRILL: Record<string, Record<string, Level>> = {
+    sale: {
+      total_sale: { kind: "sale-dates", focus: "total" },
+      total_cash: { kind: "sale-dates", focus: "cash" },
+      upi: { kind: "mdr", mode: "upi" },
+      card: { kind: "mdr", mode: "card" },
+      total_digital: { kind: "mdr", mode: "digital" },
+    },
+    collected: {
+      total_sale: panel("collected", { mode: "total" }, "Total collected"),
+      total_cash: { kind: "sale-dates", focus: "cash" },
+      upi: panel("collected", { mode: "upi" }, "UPI collected"),
+      card: panel("collected", { mode: "card" }, "Card collected"),
+      total_digital: panel("collected", { mode: "digital" }, "Digital collected"),
+    },
+    receivable: {
+      total_sale: panel("open-bills", {}, "Open bills"),
+      upi: panel("open-bills", {}, "Open bills"),
+      total_digital: panel("open-bills", {}, "Open bills"),
+    },
   };
   // CLAUDE.md 6.9b: matched by the SYSTEM, matched by a PERSON and asserted-but-unverified are three different figures, never one blended rate.
   return (
@@ -105,8 +120,8 @@ export function SummaryView({ data }: { data: Summary }) {
                         className={`numeric ${field === "receivable" && value ? "attention-cell" : ""}`}
                         key={k}
                       >
-                        {field === "sale" && DRILL[k] ? (
-                          <button type="button" className="amount-link" title="Click to see what is behind this amount" onClick={() => drill.open(DRILL[k])}>
+                        {DRILL[field]?.[k] && Number(value) !== 0 ? (
+                          <button type="button" className="amount-link" title="Click to see what is behind this amount" onClick={() => drill.open(DRILL[field][k])}>
                             {money(value)}
                           </button>
                         ) : (

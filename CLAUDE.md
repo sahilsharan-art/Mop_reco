@@ -4031,6 +4031,18 @@ which stays the truth until September is reconciled, then is extended to APR_SEP
 * Code: `app/api_v2_drill.py` (read-only endpoints `/drill/sale/dates|stores|bills`, `/drill/mdr`, `/drill/mdr/transactions`; the store filter and Region / Cluster apply to every level; the level-3 store is `target_store` so it does not
   collide with the filter's `store`), `frontend/src/components/Drill.tsx` (panel), `tests/test_v2_drill.py`. The first MDR look at the full April-November period reads the gateway files (about 27 s on production, 6.0 M rows);
   it is cached for five minutes, so the next click is instant.
+* **Every figure down to its last leg (2026-12-02, from the AI Studio prototype's interaction design; none of its invented numbers).** `app/api_v2_drill2.py`: one endpoint `GET /drill/p/{panel}` returns a uniform payload
+  (title, exact value, formula, note, strip, real breakdown, table) in which every column / breakdown row may carry a `link` naming the NEXT panel, so a new click-through needs no new screen code
+  (`Drill.tsx` draws it). Panels: `bill` and `txn` (the last legs: a bill's lines, match and transaction; a transaction's facts, MDR / GST / net, the bill it pays, refund), `collected` (matched digital lines by gateway and mode, date -> store -> bills with their
+  transactions, system and manual kept apart), `open-bills` (real reasons -> stores -> bills), `manual`, `refunds`, `unmapped-txns`, `cash` (store-wise cash book for opening / cash sale / deposit / expense / closing / received / receivable) ->
+  `store-days` -> `store-day` ledger -> `day-bills` / `vouchers` (PTC voucher numbers) / `slips` (CMS slip numbers), `tasks`. The sale chain also takes digital, gift voucher and credit-note focus.
+* **Clickable on V2:** the Sale, Collected and Receivable cells of the Particulars matrix (a nil figure is not a link); every line of both cash statements; every count and value of the POS bills / settlement transactions strips;
+  the sale cells of a date row and every cell of a store row in the by-date sheet; the Float register figures; store-day figures on the Cash screen; a task's amount / detail; the CMS Reco Deposit / same-day / next-day cells; the bill number and
+  transaction id on both Exceptions tables. Not built (no equivalent V2 screen): the AI Studio's Masters-gaps rows.
+* **Production proof (run #7, read-only):** collected total 10,917,302,636.00, digital 5,731,673,549.59, UPI 5,231,278,641.50 and card 500,394,908.09 equal the matrix to the paisa; Open bills 1,998,429.00 equals total digital receivable and its reasons
+  add up to it (a bill a person matched is excluded from both); cash opening / sale / deposit / closing / received / receivable equal `store_cash_summary`. Found and fixed the same day: the first date-wise sale query selected an ungrouped column, which
+  SQLite tolerates and PostgreSQL refuses - **test new SQL on PostgreSQL, not only on the SQLite the tests use** (`scripts` / a read-only check on the server).
+* A cross-type total is never shown (a task list mixes bill values, floats and deposits): only the split by type.
 
 ## 7. Acceptance numbers
 

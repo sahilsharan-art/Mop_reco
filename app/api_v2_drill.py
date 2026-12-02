@@ -174,22 +174,35 @@ def summary_of(table: pd.DataFrame) -> dict:
 def register(app, *, db, signed_in, cfg, clean, prefix, period):
     # ---------------------------------------------------------------------------------------------------------- sale: date-wise
     def sale_rows(s, run_id, lo, hi, scope, by_date=None, by_store=False):
-        """mop_day_agg grouped by date (or by store of one date), split digital / cash / other (gift voucher + credit notes)."""
-        q = s.query(MopDayAgg.business_date, MopDayAgg.store, MopDayAgg.bucket, func.sum(MopDayAgg.sale)).filter(
+        """mop_day_agg grouped by date (or by store of one date), split by bucket. Rows are (date, store-or-None, bucket, sum) so the same
+        pivot reads both; the store column is only selected when it is grouped (PostgreSQL refuses an ungrouped column that SQLite tolerates)."""
+        cols = [MopDayAgg.business_date] + ([MopDayAgg.store] if by_store else []) + [MopDayAgg.bucket]
+        q = s.query(*cols, func.sum(MopDayAgg.sale)).filter(
             MopDayAgg.run_id == run_id, MopDayAgg.business_date >= lo.isoformat(), MopDayAgg.business_date <= hi.isoformat())
         if by_date:
             q = q.filter(MopDayAgg.business_date == by_date)
         if scope:
             q = q.filter(store_scope.clause(MopDayAgg.store, scope))
-        q = q.group_by(MopDayAgg.business_date, MopDayAgg.store, MopDayAgg.bucket) if by_store else q.group_by(MopDayAgg.business_date, MopDayAgg.bucket)
-        return q.all()
+        out = []
+        for row in q.group_by(*cols).all():
+            if by_store:
+                out.append(row)
+            else:
+                bd, bucket, total = row
+                out.append((bd, None, bucket, total))
+        return out
 
     def pivot(rows, key_index):
         out = {}
         for r in rows:
             key, bucket, value = r[key_index], r[2], float(r[3] or 0)
-            row = out.setdefault(key, {"digital": 0.0, "cash": 0.0, "other": 0.0})
-            row["digital" if bucket == "digital" else "cash" if bucket == "cash" else "other"] += value
+            row = out.setdefault(key, {"digital": 0.0, "cash": 0.0, "other": 0.0, "gift_voucher": 0.0, "credit_note_issued": 0.0, "credit_note_received": 0.0})
+            if bucket in ("digital", "cash"):
+                row[bucket] += value
+            else:
+                row["other"] += value
+                if bucket in row:
+                    row[bucket] += value
         for row in out.values():
             row["total"] = row["digital"] + row["cash"] + row["other"]
         return out
@@ -223,7 +236,7 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period):
             counts = bill_counts(d)
             bills = sum(v for k, v in counts.items() if store_scope.contains(st, k))
             rows.append({"business_date": d, "bills": bills, **per[d]})
-        total = {k: sum(r[k] for r in rows) for k in ("digital", "cash", "other", "total")}
+        total = {k: sum(r[k] for r in rows) for k in ("digital", "cash", "other", "total", "gift_voucher", "credit_note_issued", "credit_note_received")}
         return clean({"rows": rows, "total": total, "dates": len(rows),
                       "formula": "Total sale = Total digital + Total cash + Gift voucher + Credit note received + Credit note issued"})
 
@@ -236,12 +249,12 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period):
         day_total = sum(v["total"] for v in per.values())
         rows = [{"store": k, "bills": counts.get(k, 0), **v, "share_pct": (v["total"] / day_total * 100) if day_total else 0.0} for k, v in per.items()]
         rows.sort(key=lambda r: (-r["total"], r["store"]))
-        total = {k: sum(r[k] for r in rows) for k in ("bills", "digital", "cash", "other", "total")}
+        total = {k: sum(r[k] for r in rows) for k in ("bills", "digital", "cash", "other", "total", "gift_voucher", "credit_note_issued", "credit_note_received")}
         return clean({"business_date": d, "rows": rows, "total": total})
 
     # ---------------------------------------------------------------------------------------------------------- sale: bill-wise
     @app.get(prefix + "/drill/sale/bills")
-    def sale_bills(business_date: date, target_store: str = Query(min_length=1, max_length=100), p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def sale_bills(business_date: date, target_store: str = Query(min_length=1, max_length=100), bucket: str = "", p=Depends(period), u=Depends(signed_in), s=Depends(db)):
         run, lo, hi, st = p
         if not store_scope.contains(st, target_store):
             raise HTTPException(409, "That store is outside the store filter you have chosen.")
@@ -252,6 +265,9 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period):
         cols = ["bill_no", "site_ref", "store", "mop", "mop_class", "amount", "created_by", "bill_time", "in_sale_universe", "paytm_ref", "axis_ref", "bajaj_ref", "line_seq"]
         pos = pd.read_parquet(f, columns=cols)
         pos = pos[(pos["store"] == target_store) & pos["in_sale_universe"].fillna(False).astype(bool) & pos["bill_no"].notna()].copy()
+        if bucket:
+            buckets = mop_matrix.load_mop_buckets(cfg())
+            pos = pos[pos["mop"].map(lambda m: buckets.get(str(m)) == bucket)]
         lines = (s.query(R1BillLine.bill_no, R1BillLine.line_seq, R1BillLine.matched, R1BillLine.matched_gateway, R1BillLine.payment_mode, R1BillLine.matched_txn_ref)
                  .filter(R1BillLine.run_id == run.id, R1BillLine.business_date == d, R1BillLine.store == target_store).all())
         matched = {(str(b), int(q or 0)): (bool(m), g, pm, ref) for b, q, m, g, pm, ref in lines}

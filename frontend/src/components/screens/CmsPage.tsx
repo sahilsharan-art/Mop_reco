@@ -11,6 +11,7 @@ import {
 } from "../../lib/api";
 import { Button, Modal } from "../ui";
 import { DataTable } from "../DataTable";
+import type { Level } from "../Drill";
 import { ReviewAction } from "../ReviewAction";
 import { useWorkspace } from "../Workspace";
 export function CmsPage() {
@@ -63,6 +64,7 @@ export function CmsPage() {
           rows={rows ?? []}
           columns={Object.keys(rows?.[0] ?? {})}
           caption={tab}
+          drillFor={tab === "override history" || tab === "controls" ? undefined : cmsDrill(filter)}
           actions={
             tab === "override history"
               ? (r) => (
@@ -354,4 +356,24 @@ function CmsRemarkDialog({
       </div>
     </Modal>
   );
+}
+
+/** CMS Reco blocks are wide: one "dd/mm Deposit", "dd/mm CMS (same day)", "dd/mm CMS (next day)" column per date. A deposit opens that store's
+ * PTC deposit vouchers of the day; a CMS figure opens the agency slips credited on the deposit day (same day) or the day after (next day). */
+function cmsDrill(filter: { date_from: string; date_to: string }) {
+  return (key: string, row: Record<string, unknown>): Level | null => {
+    const m = /^(\d\d)\/(\d\d) (Deposit|CMS \(same day\)|CMS \(next day\))$/.exec(key);
+    const store = row["STORE NAME"];
+    if (!m || !store) return null;
+    const first = Number((filter.date_from || "2026-01-01").slice(0, 4));
+    const last = Number((filter.date_to || filter.date_from || "2026-12-31").slice(0, 4));
+    let iso = "";
+    for (let y = first; y <= last && !iso; y++) {
+      const d = `${y}-${m[2]}-${m[1]}`;
+      if ((!filter.date_from || d >= filter.date_from) && (!filter.date_to || d <= filter.date_to)) iso = d;
+    }
+    if (!iso) return null;
+    if (m[3] === "Deposit") return { kind: "panel", panel: "vouchers", query: { store: String(store), kind: "deposit", date_from: iso, date_to: iso }, crumb: `${store} · ${m[1]}/${m[2]}` };
+    return { kind: "panel", panel: "slips", query: { store: String(store), date_from: iso, date_to: iso, lag: m[3] === "CMS (same day)" ? "0" : "1" }, crumb: `${store} · ${m[1]}/${m[2]}` };
+  };
 }

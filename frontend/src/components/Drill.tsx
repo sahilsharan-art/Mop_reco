@@ -12,10 +12,12 @@ import { Grid, type Col } from "./screens/shared";
  *   Card / UPI / Total digital ... store-wise top users with the gateways' MDR and GST  ->  that store's transactions
  * Every figure is read from tables the engine already wrote (api_v2_drill.py); this file only draws it. Nothing is written from here.
  * ---------------------------------------------------------------------------------------------------------------------------- */
+export type SaleFocus = "total" | "cash" | "digital" | "gift_voucher" | "credit_note_issued" | "credit_note_received";
 export type Level =
-  | { kind: "sale-dates"; focus: "total" | "cash" }
-  | { kind: "sale-stores"; date: string }
-  | { kind: "sale-bills"; date: string; store: string }
+  | { kind: "sale-dates"; focus: SaleFocus }
+  | { kind: "sale-stores"; date: string; focus?: SaleFocus }
+  | { kind: "sale-bills"; date: string; store: string; focus?: SaleFocus }
+  | { kind: "panel"; panel: string; query: Record<string, string>; crumb?: string }
   | { kind: "mdr"; mode: "card" | "upi" | "digital" }
   | { kind: "mdr-tx"; mode: "card" | "upi" | "digital"; store: string };
 
@@ -24,14 +26,18 @@ const n0 = (v: unknown) => Number(v ?? 0).toLocaleString("en-IN");
 const pct = (v: unknown) => `${Number(v ?? 0).toFixed(2)}%`;
 const dd = (iso: string) => displayDate(iso) ?? iso;
 
+const FOCUS_NAME: Record<SaleFocus, string> = { total: "Total sale", cash: "Cash sale", digital: "Digital sale", gift_voucher: "Gift voucher redeemed", credit_note_issued: "Credit notes issued", credit_note_received: "Credit notes received" };
+const PANEL_NAME: Record<string, string> = { bill: "Bill", txn: "Transaction", collected: "Collected", "open-bills": "Open bills", manual: "Manual matches", refunds: "Refunds", "unmapped-txns": "Unmapped transactions",
+  cash: "Cash book", "store-days": "Day by day", "store-day": "Store-day", "day-bills": "Bills", vouchers: "Vouchers", slips: "CMS slips", tasks: "Store tasks" };
 const title = (l: Level) =>
-  l.kind === "sale-dates" ? (l.focus === "cash" ? "Cash sale — date-wise" : "Total sale — date-wise")
+  l.kind === "panel" ? (l.crumb ?? PANEL_NAME[l.panel] ?? "Detail")
+  : l.kind === "sale-dates" ? `${FOCUS_NAME[l.focus]} — date-wise`
   : l.kind === "sale-stores" ? `Store-wise sale — ${dd(l.date)}`
   : l.kind === "sale-bills" ? `Bill-wise — ${l.store} · ${dd(l.date)}`
   : l.kind === "mdr" ? `${MODE_NAME[l.mode]} — store-wise & MDR charges`
   : `${l.store} — ${MODE_NAME[l.mode]} transactions`;
 const crumb = (l: Level) =>
-  l.kind === "sale-dates" ? (l.focus === "cash" ? "Cash sale" : "Total sale") : l.kind === "sale-stores" ? dd(l.date) : l.kind === "sale-bills" ? l.store
+  l.kind === "panel" ? (l.crumb ?? PANEL_NAME[l.panel] ?? "Detail") : l.kind === "sale-dates" ? FOCUS_NAME[l.focus] : l.kind === "sale-stores" ? dd(l.date) : l.kind === "sale-bills" ? l.store
   : l.kind === "mdr" ? MODE_NAME[l.mode] : l.store;
 
 /* ---------------------------------------------------------------------------------------------------------------------- context */
@@ -162,38 +168,42 @@ function LevelView({ level, push }: { level: Level; push: (l: Level) => void }) 
   switch (level.kind) {
     case "sale-dates": return <SaleDates level={level} push={push} />;
     case "sale-stores": return <SaleStores level={level} push={push} />;
-    case "sale-bills": return <SaleBills level={level} />;
+    case "sale-bills": return <SaleBills level={level} push={push} />;
+    case "panel": return <PanelView level={level} push={push} />;
     case "mdr": return <Mdr level={level} push={push} />;
-    case "mdr-tx": return <MdrTx level={level} />;
+    case "mdr-tx": return <MdrTx level={level} push={push} />;
   }
 }
 
-type SaleRow = { digital: number; cash: number; other: number; total: number; bills: number };
+type SaleRow = { digital: number; cash: number; other: number; total: number; bills: number; gift_voucher: number; credit_note_issued: number; credit_note_received: number };
 function SaleDates({ level, push }: { level: Extract<Level, { kind: "sale-dates" }>; push: (l: Level) => void }) {
   const q = useDrillData<{ rows: (SaleRow & { business_date: string })[]; total: SaleRow; formula: string }>("/drill/sale/dates", {});
   const [month, setMonth] = useState("");
   const [find, setFind] = useState("");
   const rows = (q.data?.rows ?? []).filter((r) => (!month || r.business_date.startsWith(month)) && (!find || r.business_date.includes(find) || dd(r.business_date).includes(find)));
   const months = [...new Set((q.data?.rows ?? []).map((r) => r.business_date.slice(0, 7)))];
-  const cash = level.focus === "cash";
-  const shownTotal = rows.reduce((a, r) => a + (cash ? r.cash : r.total), 0);
+  const focus = level.focus;
+  const fk = focus === "total" ? "total" : focus === "cash" ? "cash" : focus === "digital" ? "digital" : focus;
+  const val = (r: Record<string, unknown>) => Number(r[fk] ?? 0);
+  const shownTotal = rows.reduce((a, r) => a + val(r as unknown as Record<string, unknown>), 0);
+  const nextStores = (r: Row) => push({ kind: "sale-stores", date: String(r["business_date"]), focus });
+  const link = (k: string, lab: string): Col => ({ key: k, title: lab, cell: (r) => <Amount value={r[k]} onClick={fk === k ? () => nextStores(r) : undefined} /> });
   const cols: Col[] = [
     { key: "business_date", title: "Business date", cell: (r) => dd(String(r["business_date"])) },
     { key: "bills", title: "Bills", cell: (r) => n0(r["bills"]) },
-    { key: "digital", title: "Digital sale", cell: (r) => money(r["digital"]) },
-    { key: "cash", title: "Cash sale", cell: (r) => <Amount value={r["cash"]} onClick={cash ? () => push({ kind: "sale-stores", date: String(r["business_date"]) }) : undefined} /> },
-    { key: "other", title: "Gift voucher & credit notes", cell: (r) => money(r["other"]) },
-    { key: "total", title: "Total sale", cell: (r) => <Amount value={r["total"]} onClick={cash ? undefined : () => push({ kind: "sale-stores", date: String(r["business_date"]) })} /> },
+    link("digital", "Digital sale"), link("cash", "Cash sale"),
+    ...(["gift_voucher", "credit_note_issued", "credit_note_received"].includes(fk) ? [link(fk, FOCUS_NAME[focus])] : [{ key: "other", title: "Gift voucher & credit notes", cell: (r: Row) => money(r["other"]) } as Col]),
+    link("total", "Total sale"),
   ];
   return (
     <>
-      <Exact value={cash ? (q.data?.total.cash ?? 0) : (q.data?.total.total ?? 0)} label={cash ? "Cash sale — whole period" : "Total sale — whole period"} formula={q.data?.formula}
+      <Exact value={Number((q.data?.total as unknown as Record<string, number> | undefined)?.[fk] ?? 0)} label={`${FOCUS_NAME[focus]} — whole period`} formula={q.data?.formula}
         note="Click a date's amount to see its stores, then a store's amount to see its bills." />
       <Loading q={q} />
       {q.data ? (
         <>
           <div className="drill-tools">
-            <h3>Date-wise {cash ? "cash" : "total"} sale ({n0(rows.length)} dates)</h3>
+            <h3>Date-wise {FOCUS_NAME[focus].toLowerCase()} ({n0(rows.length)} dates)</h3>
             <select aria-label="Month" value={month} onChange={(e) => setMonth(e.target.value)}>
               <option value="">All months</option>
               {months.map((m) => <option key={m} value={m}>{m}</option>)}
@@ -211,21 +221,22 @@ function SaleDates({ level, push }: { level: Extract<Level, { kind: "sale-dates"
 }
 
 function SaleStores({ level, push }: { level: Extract<Level, { kind: "sale-stores" }>; push: (l: Level) => void }) {
+  const focus: SaleFocus = level.focus ?? "total";
   const q = useDrillData<{ rows: (SaleRow & { store: string; share_pct: number })[]; total: SaleRow }>("/drill/sale/stores", { business_date: level.date });
   const [find, setFind] = useState("");
   const rows = (q.data?.rows ?? []).filter((r) => !find || r.store.toLowerCase().includes(find.toLowerCase()));
   const cols: Col[] = [
     { key: "store", title: "Store" },
     { key: "bills", title: "Bills", cell: (r) => n0(r["bills"]) },
-    { key: "digital", title: "Digital sale", cell: (r) => money(r["digital"]) },
-    { key: "cash", title: "Cash sale", cell: (r) => money(r["cash"]) },
-    { key: "other", title: "Gift voucher & credit notes", cell: (r) => money(r["other"]) },
+    { key: "digital", title: "Digital sale", cell: (r) => <Amount value={r["digital"]} onClick={focus === "digital" ? () => push({ kind: "sale-bills", date: level.date, store: String(r["store"]), focus }) : undefined} /> },
+    { key: "cash", title: "Cash sale", cell: (r) => <Amount value={r["cash"]} onClick={focus === "cash" ? () => push({ kind: "sale-bills", date: level.date, store: String(r["store"]), focus }) : undefined} /> },
+    { key: "other", title: "Gift voucher & credit notes", cell: (r) => <Amount value={r["other"]} onClick={["gift_voucher", "credit_note_issued", "credit_note_received"].includes(focus) ? () => push({ kind: "sale-bills", date: level.date, store: String(r["store"]), focus }) : undefined} /> },
     { key: "share_pct", title: "Share", cell: (r) => pct(r["share_pct"]) },
-    { key: "total", title: "Store sale", cell: (r) => <Amount value={r["total"]} onClick={() => push({ kind: "sale-bills", date: level.date, store: String(r["store"]) })} /> },
+    { key: "total", title: "Store sale", cell: (r) => <Amount value={r["total"]} onClick={focus === "total" ? () => push({ kind: "sale-bills", date: level.date, store: String(r["store"]), focus }) : undefined} /> },
   ];
   return (
     <>
-      <Exact value={q.data?.total.total ?? 0} label={`Total sale on ${dd(level.date)}`} note="Click a store's amount to see its bills for this date." />
+      <Exact value={Number((q.data?.total as unknown as Record<string, number> | undefined)?.[focus === "gift_voucher" || focus === "credit_note_issued" || focus === "credit_note_received" ? focus : focus] ?? 0)} label={`${FOCUS_NAME[focus]} on ${dd(level.date)}`} note="Click a store's amount to see its bills for this date." />
       <Loading q={q} />
       {q.data ? (
         <>
@@ -239,13 +250,14 @@ function SaleStores({ level, push }: { level: Extract<Level, { kind: "sale-store
   );
 }
 
-function SaleBills({ level }: { level: Extract<Level, { kind: "sale-bills" }> }) {
-  const q = useDrillData<{ rows: Row[]; total: number; note: string }>("/drill/sale/bills", { business_date: level.date, target_store: level.store });
+function SaleBills({ level, push }: { level: Extract<Level, { kind: "sale-bills" }>; push: (l: Level) => void }) {
+  const bucket = level.focus && level.focus !== "total" ? level.focus : "";
+  const q = useDrillData<{ rows: Row[]; total: number; note: string }>("/drill/sale/bills", { business_date: level.date, target_store: level.store, bucket });
   const [channel, setChannel] = useState("all");
   const [find, setFind] = useState("");
   const rows = (q.data?.rows ?? []).filter((r) => (channel === "all" || r["channel"] === channel) && (!find || String(r["bill_no"]).toLowerCase().includes(find.toLowerCase())));
   const cols: Col[] = [
-    { key: "bill_no", title: "Bill no" }, { key: "site_ref", title: "Site reference" }, { key: "bill_time", title: "Time" }, { key: "mop", title: "MOP" },
+    { key: "bill_no", title: "Bill no", cell: (r) => <button type="button" className="amount-link" onClick={() => push({ kind: "panel", panel: "bill", query: { bill_no: String(r["bill_no"]), business_date: level.date, store: level.store }, crumb: String(r["bill_no"]) })}>{String(r["bill_no"])}</button> }, { key: "site_ref", title: "Site reference" }, { key: "bill_time", title: "Time" }, { key: "mop", title: "MOP" },
     { key: "created_by", title: "Cashier" }, { key: "reference", title: "Gateway reference" },
     { key: "status", title: "Status", cell: (r) => <span className={r["status"] === "Not matched" ? "bad-text" : ""}>{String(r["status"])}</span> },
     { key: "amount", title: "Amount", cell: (r) => money(r["amount"]) },
@@ -322,7 +334,7 @@ function Mdr({ level, push }: { level: Extract<Level, { kind: "mdr" }>; push: (l
   );
 }
 
-function MdrTx({ level }: { level: Extract<Level, { kind: "mdr-tx" }> }) {
+function MdrTx({ level, push }: { level: Extract<Level, { kind: "mdr-tx" }>; push: (l: Level) => void }) {
   const q = useDrillData<{ rows: Row[]; total: number; truncated: boolean; summary: MdrSummary }>("/drill/mdr/transactions", { mode: level.mode, target_store: level.store });
   const [find, setFind] = useState("");
   const [page, setPage] = useState(0);
@@ -330,7 +342,8 @@ function MdrTx({ level }: { level: Extract<Level, { kind: "mdr-tx" }> }) {
   const per = 200;
   const rows = all.slice(page * per, page * per + per);
   const cols: Col[] = [
-    { key: "business_date", title: "Date", cell: (r) => dd(String(r["business_date"])) }, { key: "channel", title: "Channel" }, { key: "txn_id", title: "Transaction id" },
+    { key: "business_date", title: "Date", cell: (r) => dd(String(r["business_date"])) }, { key: "channel", title: "Channel" },
+    { key: "txn_id", title: "Transaction id", cell: (r) => <button type="button" className="amount-link" onClick={() => push({ kind: "panel", panel: "txn", query: { gateway: String(r["gateway"]), ref: String(r["txn_id"]) }, crumb: String(r["txn_id"]) })}>{String(r["txn_id"])}</button> },
     { key: "gross", title: "Gross", cell: (r) => money(r["gross"]) }, { key: "mdr", title: "MDR", cell: (r) => money(r["mdr"]) },
     { key: "gst", title: "GST", cell: (r) => money(r["gst"]) }, { key: "net", title: "Net settled", cell: (r) => money(r["net"]) },
   ];
@@ -353,6 +366,80 @@ function MdrTx({ level }: { level: Extract<Level, { kind: "mdr-tx" }> }) {
           ) : null}
           <Footer count={all.length} onExport={() => exportCsv(`${level.mode}-${level.store}-transactions.csv`, ["Date", "Gateway", "Channel", "Transaction id", "Gross", "MDR", "GST", "Net settled"],
             all.map((r) => [r["business_date"], r["gateway"], r["channel"], r["txn_id"], r["gross"], r["mdr"], r["gst"], r["net"]]))} />
+        </>
+      ) : null}
+    </>
+  );
+}
+
+
+/* ---------------------------------------------------------------------------------------------------------------------- generic panel (api_v2_drill2.py) */
+type PLink = { panel: string; query: Record<string, string> } | { level: Level };
+type PCol = { key: string; title: string; type: "text" | "money" | "int" | "date" | "pct"; link?: PLink | null; link_field?: string };
+type PBreak = { label: string; sublabel?: string; amount?: number; count?: number; share_pct?: number; text?: string; link?: PLink | null };
+type PanelData = {
+  title: string; crumb: string; exact?: { label: string; value: number } | null; formula?: string | null; note?: string | null; strip: { label: string; value: string | number; sub?: string }[];
+  breakdown?: { title: string; rows: PBreak[] } | null;
+  table?: { title: string; columns: PCol[]; rows: Row[]; total?: number | null; truncated: boolean; count: number } | null; export: string;
+};
+
+function resolve(l: PLink | null | undefined, row: Row | null): Level | null {
+  if (!l) return null;
+  if ("level" in l) return l.level;
+  const query: Record<string, string> = {};
+  for (const [k, v] of Object.entries(l.query)) query[k] = v.startsWith("$") ? String(row?.[v.slice(1)] ?? "") : v;
+  return { kind: "panel", panel: l.panel, query, crumb: query["bill_no"] || query["ref"] || query["store"] || undefined };
+}
+
+function PanelView({ level, push }: { level: Extract<Level, { kind: "panel" }>; push: (l: Level) => void }) {
+  const q = useDrillData<PanelData>(`/drill/p/${level.panel}`, level.query);
+  const [find, setFind] = useState("");
+  const d = q.data;
+  const tbl = d?.table;
+  const needle = find.trim().toLowerCase();
+  const rows = (tbl?.rows ?? []).filter((r) => !needle || Object.values(r).some((v) => typeof v === "string" && v.toLowerCase().includes(needle)));
+  const text = (c: PCol, v: unknown) => (v === null || v === undefined || v === "" ? "—" : c.type === "date" ? dd(String(v)) : c.type === "int" ? n0(v) : c.type === "pct" ? pct(v) : String(v));
+  const cols: Col[] = (tbl?.columns ?? []).map((c) => ({
+    key: c.key, title: c.title,
+    cell: (r) => {
+      const target = resolve((c.link_field ? (r[c.link_field] as PLink | null) : c.link) ?? null, r);
+      const shown = c.type === "money" ? money(r[c.key]) : text(c, r[c.key]);
+      if (!target || r[c.key] === null || r[c.key] === "") return <>{shown}</>;
+      return <button type="button" className="amount-link" onClick={() => push(target)}>{shown}</button>;
+    },
+  }));
+  return (
+    <>
+      <Loading q={q} />
+      {d ? (
+        <>
+          <h3 className="drill-title">{d.title}</h3>
+          {d.exact ? <Exact value={d.exact.value} label={d.exact.label} formula={d.formula ?? undefined} note={d.note ?? undefined} /> : (d.note ? <p className="muted"><Info size={14} /> {d.note}</p> : null)}
+          {d.strip.length ? <Strip items={d.strip.map((s) => ({ label: s.label, value: typeof s.value === "number" ? money(s.value) : s.value, sub: s.sub }))} /> : null}
+          {d.breakdown?.rows.length ? (
+            <section className="drill-break">
+              <h3>{d.breakdown.title}</h3>
+              {d.breakdown.rows.map((b, i) => {
+                const target = resolve(b.link, null);
+                return (
+                  <div key={i} className="drill-break-row">
+                    <span>{b.label}{b.sublabel ? <small className="muted"> · {b.sublabel}</small> : null}</span>
+                    <span>{b.count !== undefined ? <small className="muted">{n0(b.count)} · </small> : null}{b.share_pct !== undefined ? <small className="muted">{b.share_pct.toFixed(1)}% · </small> : null}
+                      {b.text !== undefined ? <b>{b.text}</b> : target ? <button type="button" className="amount-link" onClick={() => push(target)}>{money(b.amount)}</button> : <b>{money(b.amount)}</b>}</span>
+                  </div>
+                );
+              })}
+            </section>
+          ) : null}
+          {tbl ? (
+            <>
+              <div className="drill-tools"><h3>{tbl.title} ({n0(tbl.count)})</h3><Find value={find} set={setFind} placeholder="Filter…" /></div>
+              <Grid columns={cols} rows={rows} rowKey={(r, i) => `${i}-${String(r[tbl.columns[0]?.key] ?? "")}`} />
+              {tbl.truncated ? <p className="muted"><Info size={14} /> The first {n0(tbl.rows.length)} of {n0(tbl.count)} rows are listed; the total above covers all of them.</p> : null}
+              {tbl.total !== null && tbl.total !== undefined ? <p className="drill-total">Total: <b>{money(tbl.total)}</b></p> : null}
+              <Footer count={rows.length} onExport={() => exportCsv(`${d.export}.csv`, tbl.columns.map((c) => c.title), rows.map((r) => tbl.columns.map((c) => r[c.key])))} />
+            </>
+          ) : null}
         </>
       ) : null}
     </>

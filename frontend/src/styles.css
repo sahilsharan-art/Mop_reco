@@ -1910,3 +1910,9 @@ td.heat-neg {
 .drill-foot { position: sticky; bottom: 0; display: flex; justify-content: space-between; align-items: center; padding: 10px 0; background: var(--background); border-top: 1px solid var(--border); margin-top: 8px; }
 .bad-text { color: var(--danger, #b91c1c); font-weight: 600; }
 @media (max-width: 760px) { .drill-strip { grid-template-columns: 1fr 1fr; } .drill-exact { grid-template-columns: 1fr; } .drill-crore { text-align: left; } }
+
+.drill-title { font-size: 15px; margin: 0 0 10px; }
+.drill-break { border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; margin: 10px 0; background: var(--card, #fff); }
+.drill-break h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; color: var(--muted-foreground); }
+.drill-break-row { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.drill-break-row:first-of-type { border-top: 0; }

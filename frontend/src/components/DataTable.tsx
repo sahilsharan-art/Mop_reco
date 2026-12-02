@@ -10,6 +10,7 @@ import {
 import { type Row, display } from "../lib/api";
 import { Button, Pill } from "./ui";
 import { label, toneFor, rowTone, heatOf } from "./table-utils";
+import { useDrill, type Level } from "./Drill";
 export function DataTable({
   rows,
   columns,
@@ -17,6 +18,7 @@ export function DataTable({
   searchable = true,
   caption = "records",
   pageSize = 50,
+  drillFor,
 }: {
   rows: Row[];
   columns: string[];
@@ -24,7 +26,10 @@ export function DataTable({
   searchable?: boolean;
   caption?: string;
   pageSize?: number;
+  /** a cell that has something behind it returns the level to open (the click-through panel) */
+  drillFor?: (key: string, row: Row) => Level | null;
 }) {
+  const drill = useDrill();
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<{ key: string; desc: boolean } | null>(null);
   const [page, setPage] = useState(0);
@@ -132,7 +137,11 @@ export function DataTable({
                         {display(r[key], key)}
                       </Pill>
                     ) : (
-                      display(r[key], key)
+                      (() => {
+                        const to = drillFor?.(key, r);
+                        const text = display(r[key], key);
+                        return to && r[key] ? <button type="button" className="amount-link" onClick={() => drill.open(to)}>{text}</button> : text;
+                      })()
                     )}
                   </td>
                 ))}

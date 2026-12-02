@@ -6,6 +6,7 @@ import { apiQuery, download, display, money, params, type Row, type Summary } fr
 import { useWorkspace } from "../Workspace";
 import { Button } from "../ui";
 import { Collapsible, Grid, Pager } from "./shared";
+import { useDrill, type Level } from "../Drill";
 
 const n0 = (v: unknown) => Number(v ?? 0).toLocaleString("en-IN");
 // CLAUDE.md 6.9d: a cash receivable is never shown negative (a credit above its deposit is a Defect B data item, listed on the Float screen)
@@ -43,16 +44,29 @@ export function SummaryTables({ data }: { data: Summary }) {
 }
 
 /* ---------------------------------------------------------------- the two cash statements */
-function Line({ label, value, sign }: { label: string; value: unknown; sign?: string }) {
+const cashPanel = (metric: string, crumb: string): Level => ({ kind: "panel", panel: "cash", query: { metric }, crumb });
+
+function Line({ label, value, sign, to }: { label: string; value: unknown; sign?: string; to?: Level }) {
+  const drill = useDrill();
   return (
     <div className="stmt-line">
       <span>
         {sign ? <b className="stmt-sign">{sign}</b> : null}
         {label}
       </span>
-      <b className="numeric">{money(value)}</b>
+      {to && Number(value) !== 0 ? (
+        <button type="button" className="amount-link numeric" title="Click to see what is behind this amount" onClick={() => drill.open(to)}>{money(value)}</button>
+      ) : (
+        <b className="numeric">{money(value)}</b>
+      )}
     </div>
   );
+}
+
+function ResultAmount({ value, to }: { value: unknown; to: Level }) {
+  const drill = useDrill();
+  if (!Number(value)) return <b className="numeric">{money(value)}</b>;
+  return <button type="button" className="amount-link numeric" title="Click to see what is behind this amount" onClick={() => drill.open(to)}>{money(value)}</button>;
 }
 
 function CashStatements({ cash }: { cash: Row }) {
@@ -69,22 +83,22 @@ function CashStatements({ cash }: { cash: Row }) {
       <div className="stmt-grid">
         <div className="stmt">
           <h3>Cash at store</h3>
-          <Line label="Opening balance" value={c["opening_balance"]} />
-          <Line label="Cash sale" value={c["cash_sale"]} sign="+" />
-          <Line label="Cash deposit" value={c["cash_deposit"]} sign="−" />
-          <Line label={income < 0 ? "Net cash expense" : "Net cash income"} value={c["cash_expense_income"]} sign={income < 0 ? "−" : "+"} />
+          <Line label="Opening balance" value={c["opening_balance"]} to={cashPanel("opening", "Opening balance")} />
+          <Line label="Cash sale" value={c["cash_sale"]} sign="+" to={{ kind: "sale-dates", focus: "cash" }} />
+          <Line label="Cash deposit" value={c["cash_deposit"]} sign="−" to={cashPanel("deposit", "Cash deposit")} />
+          <Line label={income < 0 ? "Net cash expense" : "Net cash income"} value={c["cash_expense_income"]} sign={income < 0 ? "−" : "+"} to={cashPanel("expense", "Expense / income")} />
           <div className={`stmt-result ${c["matches"] === false ? "stmt-bad" : ""}`}>
             <span>Closing balance at store</span>
-            <b className="numeric">{money(c["closing_at_store"])}</b>
+            <ResultAmount value={c["closing_at_store"]} to={cashPanel("closing", "Closing at store")} />
           </div>
         </div>
         <div className="stmt">
           <h3>Cash with agency</h3>
-          <Line label="Cash handed over" value={c["cash_deposit"]} />
-          <Line label="Cash credited by bank" value={c["cash_received"]} sign="−" />
+          <Line label="Cash handed over" value={c["cash_deposit"]} to={cashPanel("deposit", "Cash deposit")} />
+          <Line label="Cash credited by bank" value={c["cash_received"]} sign="−" to={cashPanel("received", "Cash received")} />
           <div className={`stmt-result ${c["matches_receivable"] === false ? "stmt-bad" : receivable > 0.005 ? "stmt-warn" : ""}`}>
             <span>Cash receivable</span>
-            <b className="numeric">{money(Math.max(0, receivable))}</b>
+            <ResultAmount value={Math.max(0, receivable)} to={cashPanel("receivable", "Cash receivable")} />
           </div>
         </div>
       </div>
@@ -103,24 +117,31 @@ function CashStatements({ cash }: { cash: Row }) {
 }
 
 /* ---------------------------------------------------------------- bills and transactions, two-sided */
+function StripLink({ value, text, to }: { value: unknown; text: string; to: Level }) {
+  const drill = useDrill();
+  if (!Number(value)) return <>{text}</>;
+  return <button type="button" className="amount-link" title="Click to see what is behind this" onClick={() => drill.open(to)}>{text}</button>;
+}
+
 function MatchStrip() {
   const { filter } = useWorkspace();
   const { data } = useQuery(apiQuery<Tables>(`/summary/tables?${params(filter)}`));
   if (!data) return <p className="muted">Reading the bills and transactions…</p>;
   const b = data.bills;
   const t = data.txns;
-  const billRows: [string, Count][] = [
-    ["Open (unmatched)", b.open],
-    ["Closed — auto matched", b.auto],
-    ["Closed — manually matched", b.manual],
-    ["Total", b.total],
+  const pnl = (name: string, query: Record<string, string>, crumb: string): Level => ({ kind: "panel", panel: name, query, crumb });
+  const billRows: [string, Count, Level][] = [
+    ["Open (unmatched)", b.open, pnl("open-bills", {}, "Open bills")],
+    ["Closed — auto matched", b.auto, pnl("collected", { mode: "digital", source: "system" }, "Auto matched")],
+    ["Closed — manually matched", b.manual, pnl("manual", {}, "Manual matches")],
+    ["Total", b.total, { kind: "sale-dates", focus: "digital" }],
   ];
-  const txnRows: [string, number, number][] = [
-    ["Unmapped (open)", t["unmapped_n"], t["unmapped_v"]],
-    ["Mapped to bill — auto", t["auto_n"], t["auto_v"]],
-    ["Mapped to bill — manual", t["manual_n"], t["manual_v"]],
-    ["Refunded to customer", t["refunded_n"], t["refunded_v"]],
-    ["Total", t["total_n"], t["total_v"]],
+  const txnRows: [string, number, number, Level][] = [
+    ["Unmapped (open)", t["unmapped_n"], t["unmapped_v"], pnl("unmapped-txns", {}, "Unmapped transactions")],
+    ["Mapped to bill — auto", t["auto_n"], t["auto_v"], { kind: "mdr", mode: "digital" }],
+    ["Mapped to bill — manual", t["manual_n"], t["manual_v"], pnl("manual", {}, "Manual matches")],
+    ["Refunded to customer", t["refunded_n"], t["refunded_v"], pnl("refunds", {}, "Refunds")],
+    ["Total", t["total_n"], t["total_v"], { kind: "mdr", mode: "digital" }],
   ];
   return (
     <section className="section">
@@ -141,11 +162,11 @@ function MatchStrip() {
               </tr>
             </thead>
             <tbody>
-              {billRows.map(([l, v], i) => (
+              {billRows.map(([l, v, to], i) => (
                 <tr key={l} className={i === billRows.length - 1 ? "strip-total" : ""}>
                   <td>{l}</td>
-                  <td className="numeric">{n0(v.count)}</td>
-                  <td className="numeric">{money(v.value)}</td>
+                  <td className="numeric"><StripLink value={v.count} text={n0(v.count)} to={to} /></td>
+                  <td className="numeric"><StripLink value={v.value} text={money(v.value)} to={to} /></td>
                 </tr>
               ))}
             </tbody>
@@ -172,11 +193,11 @@ function MatchStrip() {
               </tr>
             </thead>
             <tbody>
-              {txnRows.map(([l, n, v], i) => (
+              {txnRows.map(([l, n, v, to], i) => (
                 <tr key={l} className={i === txnRows.length - 1 ? "strip-total" : ""}>
                   <td>{l}</td>
-                  <td className="numeric">{n0(n)}</td>
-                  <td className="numeric">{money(v)}</td>
+                  <td className="numeric"><StripLink value={n} text={n0(n)} to={to} /></td>
+                  <td className="numeric"><StripLink value={v} text={money(v)} to={to} /></td>
                 </tr>
               ))}
             </tbody>
@@ -276,7 +297,7 @@ function ByDate() {
                         <td>{String(r["store"])}</td>
                         {SHEET_COLUMNS.map(([k]) => (
                           <td key={k} className="numeric">
-                            {cell(k, r[k])}
+                            <DateCell k={k} v={r[k]} date={total ? "" : d} />
                           </td>
                         ))}
                       </tr>
@@ -291,6 +312,23 @@ function ByDate() {
       )}
     </Collapsible>
   );
+}
+
+const SALE_FOCUS: Record<string, "total" | "digital" | "cash"> = { total_sale: "total", digital_sale: "digital", cash_sale: "cash" };
+
+/** A date's consolidated row: the sale columns open the stores of that date; the other columns have no list behind them at date level. */
+function DateCell({ k, v, date }: { k: string; v: unknown; date: string }) {
+  const drill = useDrill();
+  const focus = SALE_FOCUS[k];
+  if (!date || !focus || !Number(v)) return <>{cell(k, v)}</>;
+  return <button type="button" className="amount-link" onClick={() => drill.open({ kind: "sale-stores", date, focus })}>{cell(k, v)}</button>;
+}
+
+/** A store-day cell opens that store-day's ledger: its components, and from each component the bills, vouchers and slips behind it. */
+function StoreCell({ k, v, store, date }: { k: string; v: unknown; store: string; date: string }) {
+  const drill = useDrill();
+  if (!Number(v)) return <>{cell(k, v)}</>;
+  return <button type="button" className="amount-link" onClick={() => drill.open({ kind: "panel", panel: "store-day", query: { store, business_date: date }, crumb: `${store} · ${date}` })}>{cell(k, v)}</button>;
 }
 
 function DayRows({ day }: { day: string }) {
@@ -313,7 +351,7 @@ function DayRows({ day }: { day: string }) {
           <td className="store-indent">{String(r["store"])}</td>
           {SHEET_COLUMNS.map(([k]) => (
             <td key={k} className="numeric">
-              {cell(k, r[k])}
+              <StoreCell k={k} v={r[k]} store={String(r["store"])} date={day} />
             </td>
           ))}
         </tr>

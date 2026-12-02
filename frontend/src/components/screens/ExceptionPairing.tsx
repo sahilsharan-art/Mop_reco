@@ -4,6 +4,7 @@ import { Download, MessageSquare, Sparkles, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiQuery, download, display, money, params, type Row } from "../../lib/api";
 import { useWorkspace } from "../Workspace";
+import { useDrill } from "../Drill";
 import { Button, Modal, Pill } from "../ui";
 import { RecordModal } from "./RecordModal";
 import { BulkAccept } from "./BulkAccept";
@@ -81,6 +82,7 @@ function Controls({ status, setStatus, sort, setSort, count, value, kind, export
 /* ------------------------------------------------------------------------------------------------ exception bills */
 export function ExceptionBills() {
   const { filter } = useWorkspace();
+  const drill = useDrill();
   const runId = useRunId();
   const qc = useQueryClient();
   const [status, setStatus] = useState("");
@@ -131,7 +133,7 @@ export function ExceptionBills() {
     { key: "date" },
     { key: "time" },
     { key: "store" },
-    { key: "bill_no", title: "Bill no" },
+    { key: "bill_no", title: "Bill no", cell: (r) => <button type="button" className="amount-link" onClick={() => drill.open({ kind: "panel", panel: "bill", query: { bill_no: String(r["bill_no"]), business_date: String(r["date"] ?? ""), store: String(r["store"] ?? "") }, crumb: String(r["bill_no"]) })}>{String(r["bill_no"])}</button> },
     { key: "mop", title: "MOP" },
     { key: "amount" },
     { key: "created_by", title: "Created by" },
@@ -348,6 +350,7 @@ function ClusterModal({ cid, runId, close, done }: { cid: number; runId: number;
 /* ------------------------------------------------------------------------------------------------ exception transactions */
 export function ExceptionTransactions() {
   const { filter } = useWorkspace();
+  const drill = useDrill();
   const runId = useRunId();
   const qc = useQueryClient();
   const [status, setStatus] = useState("");
@@ -387,7 +390,7 @@ export function ExceptionTransactions() {
   }
   const columns: Col[] = [
     { key: "gateway" },
-    { key: "transaction_id", title: "Transaction id" },
+    { key: "transaction_id", title: "Transaction id", cell: (r) => <button type="button" className="amount-link" onClick={() => drill.open({ kind: "panel", panel: "txn", query: { gateway: String(r["gateway"] ?? ""), ref: String(r["transaction_id"]) }, crumb: String(r["transaction_id"]) })}>{String(r["transaction_id"])}</button> },
     { key: "date" },
     { key: "time" },
     { key: "store" },

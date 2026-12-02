@@ -43,6 +43,7 @@ import {
   type MatrixColumn,
 } from "../lib/api";
 import { useWorkspace } from "./Workspace";
+import { useDrill, type Level } from "./Drill";
 import { Button, Modal, Pill } from "./ui";
 import {
   titles,
@@ -67,7 +68,22 @@ import { RecordModal } from "./screens/RecordModal";
 import { MasterModal } from "./screens/MasterModal";
 import { CreateUser } from "./screens/CreateUser";
 import { UploadModal } from "./screens/UploadModal";
+/** The click-through behind a cell of the generic tables: a store-day figure opens its ledger, a task opens its bill / voucher / slips. */
+function cellDrill(kind: string, key: string, row: Record<string, unknown>): Level | null {
+  if (kind === "cash" && typeof row[key] === "number" && row["store"] && (row["date"] || row["business_date"]) && !/^(total_sale|digital_sale)$/.test(key))
+    return { kind: "panel", panel: "store-day", query: { store: String(row["store"]), business_date: String(row["business_date"] ?? row["date"]) }, crumb: `${row["store"]} · ${row["business_date"] ?? row["date"]}` };
+  if (kind === "tasks" && (key === "Detail" || key === "Amount") && row["Store"]) {
+    const type = String(row["Type"] ?? "");
+    const m = /^Bill (.+?)(?:,|$)/.exec(String(row["Detail"] ?? ""));
+    if (type === "Open bill" && m) return { kind: "panel", panel: "bill", query: { bill_no: m[1], business_date: String(row["Business date"]), store: String(row["Store"]) }, crumb: m[1] };
+    if (type === "High float") return { kind: "panel", panel: "store-day", query: { store: String(row["Store"]), business_date: String(row["Business date"]) }, crumb: `${row["Store"]} · ${row["Business date"]}` };
+    if (type === "CMS not done") return { kind: "panel", panel: "slips", query: { store: String(row["Store"]), date_from: String(row["Business date"]), date_to: String(row["Business date"]) }, crumb: "CMS slips" };
+  }
+  return null;
+}
+
 export function Screen({ kind }: { kind: ScreenKind }) {
+  const drill = useDrill();
   const { filter, bootstrap } = useWorkspace();
   const qc = useQueryClient();
   const [page, setPage] = useState(0);
@@ -229,7 +245,7 @@ export function Screen({ kind }: { kind: ScreenKind }) {
                 key={key}
               >
                 <span>{key === "wip" ? "Under review" : label(key)}</span>
-                <strong>{display(tuple[0])}</strong>
+                <strong>{Number(tuple[0]) && key !== "closed" ? <button type="button" className="amount-link" onClick={() => drill.open({ kind: "panel", panel: "tasks", query: {}, crumb: "Store tasks" })}>{display(tuple[0])}</button> : display(tuple[0])}</strong>
                 <small>{money(tuple[1])}</small>
               </div>
             );
@@ -393,7 +409,11 @@ export function Screen({ kind }: { kind: ScreenKind }) {
                         {label(String(row[key]))}
                       </span>
                     ) : (
-                      display(shown(key, row[key]), key)
+                      (() => {
+                        const to = cellDrill(kind, key, row);
+                        const text = display(shown(key, row[key]), key);
+                        return to && row[key] ? <button type="button" className="amount-link" onClick={() => drill.open(to)}>{text}</button> : text;
+                      })()
                     )}
                   </td>
                 ))}

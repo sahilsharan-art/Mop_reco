@@ -4,6 +4,7 @@ import { AlertTriangle, Download, UploadCloud, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiQuery, download, display, money, params, type Row } from "../../lib/api";
 import { useWorkspace } from "../Workspace";
+import { useDrill } from "../Drill";
 import { Button, Modal, Pill } from "../ui";
 import { Collapsible, Grid, Pager, type Col } from "./shared";
 
@@ -54,28 +55,34 @@ export function FloatPage() {
   const t = data.tiles ?? {};
   const q = data.quality;
   const asOf = t.as_of ? display(t.as_of) : "";
+  const drill = useDrill();
+  // a figure of the register opens that store-day's ledger: its components, and from each the bills, vouchers and slips behind it
+  const day = (r: Row, k: string) =>
+    Number(r[k] ?? 0) === 0 ? <>{money(r[k])}</> : (
+      <button type="button" className="amount-link" onClick={() => drill.open({ kind: "panel", panel: "store-day", query: { store: String(r["store"]), business_date: String(r["business_date"]) }, crumb: `${r["store"]} · ${r["business_date"]}` })}>{money(r[k])}</button>
+    );
   const columns: Col[] = [
     { key: "store" },
     { key: "business_date", title: "Business date" },
     { key: "day_name", title: "Day" },
-    { key: "opening_balance", title: "Opening" },
-    { key: "cash_sale", title: "Cash sale" },
-    { key: "cash_deposit", title: "Deposit" },
+    { key: "opening_balance", title: "Opening", cell: (r) => day(r, "opening_balance") },
+    { key: "cash_sale", title: "Cash sale", cell: (r) => day(r, "cash_sale") },
+    { key: "cash_deposit", title: "Deposit", cell: (r) => day(r, "cash_deposit") },
     {
       key: "float_amount",
       title: "Float",
       cell: (r) => (
         <>
           {r["negative_float"] ? "⚠ " : ""}
-          {money(r["float_amount"])}
+          {day(r, "float_amount")}
         </>
       ),
     },
     { key: "float_threshold", title: "Float threshold" },
     { key: "high_float", title: "High float?", cell: (r) => (r["high_float"] ? <Pill tone="danger">Yes</Pill> : "") },
     { key: "days_held_high", title: "Days held high", numeric: true },
-    { key: "cash_received", title: "Cash received" },
-    { key: "closing_balance", title: "Closing balance" },
+    { key: "cash_received", title: "Cash received", cell: (r) => day(r, "cash_received") },
+    { key: "closing_balance", title: "Closing balance", cell: (r) => day(r, "closing_balance") },
     {
       key: "remark",
       cell: (r) => (r["remark"] ? <span title={r["is_auto"] ? "Explained automatically by the system" : undefined}>{String(r["remark"])}{r["is_auto"] ? " (auto)" : ""}</span> : "—"),
