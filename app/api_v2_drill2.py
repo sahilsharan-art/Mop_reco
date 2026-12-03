@@ -89,7 +89,7 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period, response_cache, 
             if query.get("date_from") and query.get("date_to"):
                 lo, hi = date.fromisoformat(query["date_from"]), date.fromisoformat(query["date_to"])
             return clean(registry[name](s, run, lo, hi, st, query, cfg()))
-        return cached_read(response_cache, data_version, request, s, "drill/p/{name}", compute, name=name)
+        return cached_read(response_cache, data_version, request, s, "drill/p/{name}", compute, name=name, run_id=p[0].id)
 
     def own_store(st, store):
         if store and not store_scope.contains(st, store):

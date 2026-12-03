@@ -12,12 +12,19 @@ How a stale figure is prevented:
     request that returns < 400 and is not a sign-in / sign-out): remarks, store replies, master edits, uploads, matches, refunds, runs.
   * A change made OUTSIDE this API - a script, the Streamlit dashboard, a run in another process - does not bump the epoch. A new completed
     run is still seen at once (its id is in the version); anything else is bounded by the TTL (120 s default).
+  * The window between a write's COMMIT and the epoch bump (the bump happens when the response is returned) is accepted: a read arriving in
+    that instant can still hit the old entry, once; the bump then makes every later read recompute.
+  * Writes under `/api/mop/auth/*` (sign-in, sign-out, password change) do NOT bump the epoch: they change no cached figure, and bumping
+    would empty the cache every time anyone signs in.
 
 The key of a cached read is `cache_key(...)`: route, today's date (the task Age / Overdue columns change at midnight, rule 8: no hardcoded
 date), the full sorted query string (run, dates, store, region, cluster, status, sort, paging, search) and any path parameter.
 
 Single flight: concurrent callers with the same key and version wait for the one computing and receive its result. If the computing
 caller RAISES, the exception goes to that caller only, nothing is stored, and the waiting callers retry. An error is never cached.
+
+At most `max_items` entries (default 120) are kept. They are COUNTED, not sized: payloads of `/drill/p/*` (and the full store-day sheet pages) can be
+large, so the count is deliberately modest.
 
 The payload is cached by reference, already `clean()`ed; a hit returns the very object a miss returned, so a hit and a miss serialise
 to the same bytes. Callers must not mutate it."""
@@ -76,7 +83,7 @@ class _Flight:
 
 
 class ResponseCache:
-    def __init__(self, ttl_seconds: float = 120, max_items: int = 200, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, ttl_seconds: float = 120, max_items: int = 120, clock: Callable[[], float] = time.monotonic):
         self.ttl = ttl_seconds
         self.max_items = max_items
         self._clock = clock
@@ -129,10 +136,13 @@ class ResponseCache:
             # the one computing failed: nothing was stored; go round again and compute (or wait for whoever now does)
 
 
-def cache_key(request, route_name: str, **path_params) -> tuple:
-    return (route_name, _today(), tuple(sorted(request.query_params.multi_items())), tuple(sorted((k, str(v)) for k, v in path_params.items())))
+def cache_key(request, route_name: str, run_id: int | None = None, **path_params) -> tuple:
+    """`run_id` is the run the route RESOLVED (period's `p[0].id`): a run can complete between that resolution and the version being read, so the
+    version alone could file the old run's figures under the new version. Two runs therefore never share an entry."""
+    return (route_name, _today(), run_id, tuple(sorted(request.query_params.multi_items())), tuple(sorted((k, str(v)) for k, v in path_params.items())))
 
 
-def cached_read(cache: ResponseCache, versioner: DataVersion, request, session, route_name: str, compute: Callable[[], Any], **path_params):
+def cached_read(cache: ResponseCache, versioner: DataVersion, request, session, route_name: str, compute: Callable[[], Any],
+                run_id: int | None = None, **path_params):
     """Serve a read route from the cache. `compute` is the route's own body, unchanged; an exception it raises is never stored."""
-    return cache.get_or_compute(cache_key(request, route_name, **path_params), versioner.current(session), compute)
+    return cache.get_or_compute(cache_key(request, route_name, run_id, **path_params), versioner.current(session), compute)

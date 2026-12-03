@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / 'app'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_api_v2 import setup, login, ORIGIN  # noqa: E402,F401
+from test_api_v2_workflows import workflow  # noqa: E402,F401
 import api_v2_cache  # noqa: E402
 from api_v2_cache import DataVersion, ResponseCache  # noqa: E402
 from mop_reco import manual_match as mm  # noqa: E402
@@ -63,9 +64,27 @@ def test_an_entry_stored_under_another_version_is_dropped_not_served():
     assert cache.get_or_compute(('k',), 'v1', lambda: 'again') == 'again'
 
 
+class _SpyEvent(threading.Event):
+    """The in-flight event with a hook: `waiting` is set the moment a second caller blocks on it (no sleeps needed to know it did)."""
+    def __init__(self):
+        super().__init__()
+        self.waiting = threading.Event()
+
+    def wait(self, timeout=None):
+        self.waiting.set()
+        return super().wait(timeout)
+
+
+def _spy_on_flight(cache, key, version):
+    flight = cache._flights[(key, version)]               # present while the leader is computing
+    spy = _SpyEvent()
+    flight.event = spy
+    return spy
+
+
 def test_two_concurrent_identical_requests_compute_once():
     cache = ResponseCache()
-    started, release = threading.Event(), threading.Event()
+    started, release, second_entering = threading.Event(), threading.Event(), threading.Event()
     calls = []
 
     def compute():
@@ -78,19 +97,27 @@ def test_two_concurrent_identical_requests_compute_once():
     first = threading.Thread(target=lambda: results.append(cache.get_or_compute(('k',), 'v', compute)))
     first.start()
     assert started.wait(10)                                          # the first caller is inside compute
-    second = threading.Thread(target=lambda: results.append(cache.get_or_compute(('k',), 'v', compute)))
+    assert (('k',), 'v') in cache._flights                           # and its flight is registered
+    spy = _spy_on_flight(cache, ('k',), 'v')
+
+    def second_call():
+        second_entering.set()
+        results.append(cache.get_or_compute(('k',), 'v', compute))
+    second = threading.Thread(target=second_call)
     second.start()
-    second.join(0.3)
-    assert second.is_alive()                                         # the second waits, it does not compute
+    assert second_entering.wait(10)
+    assert spy.waiting.wait(10)                                      # the second caller is blocked ON THE FLIGHT, not computing
+    assert len(calls) == 1 and results == []
     release.set()
     first.join(10)
     second.join(10)
     assert len(calls) == 1 and results == [{'answer': 42}, {'answer': 42}]
+    assert cache._flights == {}                                      # the flight is cleaned up
 
 
 def test_an_exception_in_compute_is_not_cached_and_waiting_callers_retry():
     cache = ResponseCache()
-    started, release = threading.Event(), threading.Event()
+    started, release, second_entering = threading.Event(), threading.Event(), threading.Event()
     attempts = []
     outcome = {}
 
@@ -111,21 +138,26 @@ def test_an_exception_in_compute_is_not_cached_and_waiting_callers_retry():
             outcome['leader'] = str(exc)
 
     def waiter():
+        second_entering.set()
         outcome['waiter'] = cache.get_or_compute(('k',), 'v', waiter_compute)
 
     t1 = threading.Thread(target=leader)
     t1.start()
     assert started.wait(10)
+    assert (('k',), 'v') in cache._flights
+    spy = _spy_on_flight(cache, ('k',), 'v')
     t2 = threading.Thread(target=waiter)
     t2.start()
-    t2.join(0.3)
-    assert t2.is_alive()
+    assert second_entering.wait(10)
+    assert spy.waiting.wait(10)                                      # blocked on the leader's flight
+    assert attempts == ['leader'] and 'waiter' not in outcome
     release.set()
     t1.join(10)
     t2.join(10)
     assert outcome == {'leader': 'boom', 'waiter': 'recovered'}      # the error reached the leader only
     assert attempts == ['leader', 'waiter']
     assert cache.get_or_compute(('k',), 'v', lambda: 'never') == 'recovered'   # the success is stored, the failure never was
+    assert cache._flights == {}
 
 
 def test_the_oldest_entries_are_evicted_above_max_items():
@@ -243,6 +275,33 @@ def test_a_run_still_in_progress_does_not_change_the_version(setup):
         assert version.current(s) == before
 
 
+def test_the_run_id_is_part_of_the_key():
+    req = _FakeRequest([('a', '1')])
+    assert api_v2_cache.cache_key(req, 'r', run_id=1) != api_v2_cache.cache_key(req, 'r', run_id=2)
+    assert api_v2_cache.cache_key(req, 'r', run_id=1) == api_v2_cache.cache_key(req, 'r', run_id=1)
+
+
+def test_two_different_runs_never_share_an_entry_even_when_the_version_is_equal(setup, monkeypatch):
+    """A run can complete between `period` resolving the latest run and the version being read, storing the OLD run's figures under the
+    NEW version. Pin the version to prove the key alone separates the runs."""
+    c, f = setup
+    login(c)
+    monkeypatch.setattr(c.app.state.data_version, 'current', lambda session: 'pinned')
+    calls = _counting(monkeypatch, store_task_summary, 'summary_frame')
+    c.get('/api/mop/summary/task-stores')
+    c.get('/api/mop/summary/task-stores')
+    assert len(calls) == 1
+    with f() as s:
+        s.add(Run(id=2, started_at=datetime(2026, 1, 2), finished_at=datetime(2026, 1, 2),
+                  business_dates=json.dumps(['2026-01-01']), status='completed'))
+        s.commit()
+    c.get('/api/mop/summary/task-stores')                            # resolves run 2 now: must not be served run 1's entry
+    assert len(calls) == 2
+    c.get('/api/mop/summary/task-stores?run_id=1')                   # an explicit run 1 is its own entry (its query string differs) ...
+    c.get('/api/mop/summary/task-stores?run_id=1')
+    assert len(calls) == 3                                           # ... computed once, then served
+
+
 def test_cache_is_scoped_per_filter_and_per_day(setup, monkeypatch):
     c, _ = setup
     login(c)
@@ -318,3 +377,47 @@ def test_an_error_response_is_never_cached(setup):
     assert c.get('/api/mop/summary/task-types/not-a-type').status_code == 404
     assert len(cache) == 0
     assert c.get('/api/mop/summary/task-types/not-a-type').status_code == 404
+
+
+# ------------------------------------------------------------------------------------------------ the exceptions / matching / refunds / cms reads
+
+MORE_WRAPPED_READS = ['/exceptions/bills', '/exceptions/transactions', '/exceptions/second-open', '/matching', '/matching?register=manual',
+                      '/refunds', '/cms', '/parked', '/masters/store']
+
+
+@pytest.mark.parametrize('path', MORE_WRAPPED_READS)
+def test_the_other_screen_reads_are_cached_and_byte_identical(workflow, path):
+    c, _ = workflow
+    login(c)
+    cache = c.app.state.response_cache
+    assert len(cache) == 0
+    miss = c.get('/api/mop' + path)
+    assert miss.status_code == 200, miss.text
+    assert len(cache) == 1                                           # stored exactly once: the route is wrapped
+    hit = c.get('/api/mop' + path)
+    assert hit.status_code == 200 and hit.content == miss.content
+    assert hit.headers['cache-control'] == 'no-store'
+    assert len(cache) == 1
+
+
+def test_a_manual_match_through_the_api_is_seen_by_the_cached_matching_and_exception_reads(workflow):
+    c, _ = workflow
+    h = login(c)
+    before = c.get('/api/mop/exceptions/bills').json()
+    assert before['total'] == 1
+    assert c.get('/api/mop/matching').json()['rows'][0]['effective_matched'] is False
+    data = dict(run_id=1, bill_no='SYN-BILL-1', transaction_ref='90000000000000000001', reason_code='operator_review', reason='Synthetic evidence', confirmed=True)
+    assert c.post('/api/mop/matching/apply', headers=h, json=data).status_code == 200
+    assert c.get('/api/mop/matching').json()['rows'][0]['effective_matched'] is True
+    assert c.get('/api/mop/exceptions/bills').json()['total'] == 0
+
+
+def test_the_cluster_read_keys_on_its_run_id_query_value_and_never_caches_an_error(workflow):
+    c, _ = workflow
+    login(c)
+    cache = c.app.state.response_cache
+    assert c.get('/api/mop/exceptions/clusters/1?run_id=1').status_code == 404      # no such cluster: an error, not cached
+    assert len(cache) == 0
+    k1 = api_v2_cache.cache_key(_FakeRequest([('run_id', '1')]), 'exceptions/clusters/{cid}', cid=1)
+    k2 = api_v2_cache.cache_key(_FakeRequest([('run_id', '2')]), 'exceptions/clusters/{cid}', cid=1)
+    assert k1 != k2

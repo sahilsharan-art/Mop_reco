@@ -146,7 +146,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
     @app.get(prefix + "/float")
     def float_rows(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db), view: Literal["unremarked", "high", "weekend", "all"] = "unremarked",
                    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
-        return cached_read(response_cache, data_version, request, s, "float", lambda: _float_rows(s, p, view, offset, limit))
+        return cached_read(response_cache, data_version, request, s, "float", lambda: _float_rows(s, p, view, offset, limit), run_id=p[0].id)
 
     def _float_rows(s, p, view, offset, limit):
         full = float_full(s, p)
@@ -161,7 +161,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
 
     @app.get(prefix + "/float/data-quality")
     def float_quality(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
-        return cached_read(response_cache, data_version, request, s, "float/data-quality", lambda: _float_quality(s, p))
+        return cached_read(response_cache, data_version, request, s, "float/data-quality", lambda: _float_quality(s, p), run_id=p[0].id)
 
     def _float_quality(s, p):
         """Negative float (a deposit above the opening: catch-up or misdated) and credits exceeding deposits (Defect B). Neither is floored
@@ -222,7 +222,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
     # ------------------------------------------------------------------ SUMMARY TABLES
     @app.get(prefix + "/summary/tables")
     def summary_tables(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
-        return cached_read(response_cache, data_version, request, s, "summary/tables", lambda: _summary_tables(s, p))
+        return cached_read(response_cache, data_version, request, s, "summary/tables", lambda: _summary_tables(s, p), run_id=p[0].id)
 
     def _summary_tables(s, p):
         """The two two-sided controls made visible - bills and transactions - from the ONE MatchOverview the old Summary and Exceptions tiles read."""
@@ -242,7 +242,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
 
     @app.get(prefix + "/summary/task-types")
     def summary_task_types(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
-        return cached_read(response_cache, data_version, request, s, "summary/task-types", lambda: _summary_task_types(s, p))
+        return cached_read(response_cache, data_version, request, s, "summary/task-types", lambda: _summary_task_types(s, p), run_id=p[0].id)
 
     def _summary_task_types(s, p):
         filters = _task_filters(p)
@@ -260,7 +260,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
 
     @app.get(prefix + "/summary/task-stores")
     def summary_task_stores(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
-        return cached_read(response_cache, data_version, request, s, "summary/task-stores", lambda: _summary_task_stores(s, p))
+        return cached_read(response_cache, data_version, request, s, "summary/task-stores", lambda: _summary_task_stores(s, p), run_id=p[0].id)
 
     def _summary_task_stores(s, p):
         """One row per store: for each of the three task types, (open tickets, volume) - LIVE tasks only, the Store Task tab's store-wise summary."""
@@ -276,7 +276,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
     @app.get(prefix + "/summary/task-types/{task_type}")
     def summary_task_type_stores(task_type: str, request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
         return cached_read(response_cache, data_version, request, s, "summary/task-types/{task_type}",
-                           lambda: _summary_task_type_stores(s, p, task_type), task_type=task_type)
+                           lambda: _summary_task_type_stores(s, p, task_type), task_type=task_type, run_id=p[0].id)
 
     def _summary_task_type_stores(s, p, task_type):
         if task_type not in tasks.TYPES:
@@ -288,7 +288,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
 
     @app.get(prefix + "/summary/controls")
     def summary_controls(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
-        return cached_read(response_cache, data_version, request, s, "summary/controls", lambda: _summary_controls(s, p))
+        return cached_read(response_cache, data_version, request, s, "summary/controls", lambda: _summary_controls(s, p), run_id=p[0].id)
 
     def _summary_controls(s, p):
         """The eight lettered controls stored by the run (never recomputed from a raw file) and the run's own data notes."""
@@ -301,7 +301,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
 
     @app.get(prefix + "/summary/by-date")
     def summary_by_date(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
-        return cached_read(response_cache, data_version, request, s, "summary/by-date", lambda: _summary_by_date(s, p))
+        return cached_read(response_cache, data_version, request, s, "summary/by-date", lambda: _summary_by_date(s, p), run_id=p[0].id)
 
     def _summary_by_date(s, p):
         """One row per business date, all stores consolidated, plus TOTAL - columns A..N. Each date opens onto its stores (by-date/{day})."""
@@ -315,7 +315,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
         def compute():
             frame = sheet(s, p)
             return {"rows": clean(frame[frame["date"] == day.isoformat()].sort_values("store"))}
-        return cached_read(response_cache, data_version, request, s, "summary/by-date/{day}", compute, day=day.isoformat())
+        return cached_read(response_cache, data_version, request, s, "summary/by-date/{day}", compute, day=day.isoformat(), run_id=p[0].id)
 
     @app.get(prefix + "/summary/matched")
     def summary_matched(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
@@ -323,7 +323,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
             run, lo, hi, st = p
             rows, total = q.matched_bills_page(s, run.id, lo, hi, st, limit=limit, offset=offset)
             return {"rows": clean(rows), "total": int(total)}
-        return cached_read(response_cache, data_version, request, s, "summary/matched", compute)
+        return cached_read(response_cache, data_version, request, s, "summary/matched", compute, run_id=p[0].id)
 
     @app.get(prefix + "/summary/matched/export")
     def summary_matched_export(p=Depends(period), u=Depends(signed_in), s=Depends(db)):
@@ -358,8 +358,12 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
         return (status,) if status else LIVE
 
     @app.get(prefix + "/exceptions/bills")
-    def exception_bills(p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+    def exception_bills(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
                         status: str = "", sort: str = q.DEFAULT_EXCEPTION_SORT):
+        return cached_read(response_cache, data_version, request, s, "exceptions/bills",
+                           lambda: _exception_bills(s, p, offset, limit, status, sort), run_id=p[0].id)
+
+    def _exception_bills(s, p, offset, limit, status, sort):
         run, lo, hi, st = p
         statuses = statuses_of(status)
         page_df, total, value = q.exception_page(s, lo, hi, st, BILL_TYPES, statuses, limit=limit, offset=offset, sort=sort)
@@ -374,8 +378,12 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
         return {"rows": clean(frame), "total": total, "value": round(value, 2), "pairing": clean(summary)}
 
     @app.get(prefix + "/exceptions/transactions")
-    def exception_transactions(p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+    def exception_transactions(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
                                status: str = "", sort: str = q.DEFAULT_EXCEPTION_SORT):
+        return cached_read(response_cache, data_version, request, s, "exceptions/transactions",
+                           lambda: _exception_transactions(s, p, offset, limit, status, sort), run_id=p[0].id)
+
+    def _exception_transactions(s, p, offset, limit, status, sort):
         run, lo, hi, st = p
         page_df, total, value = q.exception_page(s, lo, hi, st, TXN_TYPES, statuses_of(status), limit=limit, offset=offset, sort=sort)
         return {"rows": clean(et.txn_frame(s, page_df)), "total": total, "value": round(value, 2)}
@@ -536,7 +544,12 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
         return b, t
 
     @app.get(prefix + "/exceptions/clusters/{cid}")
-    def cluster_detail(cid: int, run_id: int, u=Depends(signed_in), s=Depends(db)):
+    def cluster_detail(cid: int, run_id: int, request: Request, u=Depends(signed_in), s=Depends(db)):
+        # run_id is a plain query parameter here (no `period`): it is in the key explicitly and through the full query string
+        return cached_read(response_cache, data_version, request, s, "exceptions/clusters/{cid}", lambda: _cluster_detail(s, cid, run_id),
+                           run_id=run_id, cid=cid)
+
+    def _cluster_detail(s, cid, run_id):
         """An ambiguous cluster: N bills and M transactions of one store and amount that cannot be told apart. Listed, never guessed."""
         b, t = cluster_members(s, run_id, cid)
         return {"bills": clean(b[["bill_no", "date", "time", "mop", "store", "amount"]]),
@@ -569,7 +582,10 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
         return {"paired": done, "of": int(len(b)), "failed": failed}
 
     @app.get(prefix + "/exceptions/second-open")
-    def second_open(p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def second_open(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        return cached_read(response_cache, data_version, request, s, "exceptions/second-open", lambda: _second_open(s, p), run_id=p[0].id)
+
+    def _second_open(s, p):
         """Bills a person matched with ONE transaction that still have another unmapped transaction of the same store and amount nearby: a
         possible duplicate payment. The bill stays closed; a person decides (refund it, or find the second bill)."""
         pool, _bills, _a = pairing_state(s, p[0].id)

@@ -330,7 +330,7 @@ def create_app(session_factory=None, config=None, origin=None):
 
     @app.get(PREFIX + '/summary')
     def summary(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
-        return cached_read(response_cache, data_version, request, s, 'summary', lambda: _summary(s, p))
+        return cached_read(response_cache, data_version, request, s, 'summary', lambda: _summary(s, p), run_id=p[0].id)
 
     def _summary(s, p):
         require_aggregates(s, p)
@@ -386,7 +386,7 @@ def create_app(session_factory=None, config=None, origin=None):
         def compute():
             frame = sheet(s, p)
             return {'rows': clean(frame.iloc[offset:offset+limit]), 'total': len(frame), 'summary': clean(source.store_cash_summary(s, p[0].id, p[1], p[2], p[3]))}
-        return cached_read(response_cache, data_version, request, s, 'cash', compute)
+        return cached_read(response_cache, data_version, request, s, 'cash', compute, run_id=p[0].id)
 
     def float_frame(s, p):
         grid = floats.build_float_grid(sheet(s, p), cfg().raw)
@@ -409,7 +409,7 @@ def create_app(session_factory=None, config=None, origin=None):
             frame = tasks.tasks_page(s, date.today(), sort, limit, offset, **filters)
             total = tasks._filtered(s, **filters).count()
             return {'rows': clean(frame), 'total': total, 'summary': clean(tasks.tiles(s, date.today(), **filters))}
-        return cached_read(response_cache, data_version, request, s, 'tasks', compute)
+        return cached_read(response_cache, data_version, request, s, 'tasks', compute, run_id=p[0].id)
 
     @app.get(PREFIX + '/tasks/{task_id}/history')
     def task_history(task_id: int, u=Depends(signed_in), s=Depends(db)):
@@ -443,7 +443,7 @@ def create_app(session_factory=None, config=None, origin=None):
     def exception_rows(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
                        status: str = '', sort: str = q.DEFAULT_EXCEPTION_SORT):
         return cached_read(response_cache, data_version, request, s, 'exceptions',
-                           lambda: _exception_rows(s, p, offset, limit, status, sort))
+                           lambda: _exception_rows(s, p, offset, limit, status, sort), run_id=p[0].id)
 
     def _exception_rows(s, p, offset, limit, status, sort):
         # default = the work queue (open + under investigation); 'all' also lists closed and auto-resolved (the audit record)
@@ -466,13 +466,16 @@ def create_app(session_factory=None, config=None, origin=None):
         return {'ok': True}
 
     @app.get(PREFIX + '/masters/{name}')
-    def master_rows(name: str, u=Depends(signed_in), s=Depends(db)):
+    def master_rows(name: str, request: Request, u=Depends(signed_in), s=Depends(db)):
         if name not in masters.MASTER_FIELDS:
             raise HTTPException(404, 'Unknown master.')
-        v = masters.current_version(s, name)
-        return clean({'rows': masters.current_rows(s, name), 'fields': masters.MASTER_FIELDS[name],
-                      'version': v.id if v else None, 'history': masters.history(s, name),
-                      'in_database': masters.in_database(s)})
+
+        def compute():
+            v = masters.current_version(s, name)
+            return clean({'rows': masters.current_rows(s, name), 'fields': masters.MASTER_FIELDS[name],
+                          'version': v.id if v else None, 'history': masters.history(s, name),
+                          'in_database': masters.in_database(s)})
+        return cached_read(response_cache, data_version, request, s, 'masters/{name}', compute, name=name)
 
     @app.post(PREFIX + '/masters/{name}')
     def save_master(name: str, data: MasterEdit, u=Depends(signed_in), s=Depends(db)):
@@ -570,7 +573,8 @@ def create_app(session_factory=None, config=None, origin=None):
         return Response(result.data, media_type=mime, headers={'Content-Disposition': f'attachment; filename="{result.filename}"'})
 
     from api_v2_workflows import register
-    register(app, db=db, signed_in=signed_in, cfg=cfg, factory=factory, clean=clean, prefix=PREFIX, period=period, sheet=sheet)
+    register(app, db=db, signed_in=signed_in, cfg=cfg, factory=factory, clean=clean, prefix=PREFIX, period=period, sheet=sheet,
+             response_cache=response_cache, data_version=data_version)
     import api_v2_uploads
     api_v2_uploads.register(app, db=db, signed_in=signed_in, cfg=cfg, factory=factory, clean=clean, prefix=PREFIX)
     import api_v2_extra

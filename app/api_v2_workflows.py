@@ -7,7 +7,8 @@ import json
 import logging
 import threading
 import pandas as pd
-from fastapi import Depends, HTTPException, UploadFile, File, Form, Response, Query
+from fastapi import Depends, HTTPException, Request, UploadFile, File, Form, Response, Query
+from api_v2_cache import cached_read
 from pydantic import BaseModel, Field
 from typing import Literal
 from mop_reco import manual_match as mm, refunds, cms_blocks as cms, masters_db as masters, store_scope
@@ -78,7 +79,7 @@ def workbook(frame):
         frame.to_excel(writer,index=False)
     return out.getvalue()
 
-def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet):
+def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, response_cache, data_version):
     run_lock=threading.Lock()
     def complete(s,run_id):
         run=s.get(Run,run_id)
@@ -127,14 +128,18 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet):
         else:result=mm.validate_by_id(s,bill,data.transaction_ref,loaded)
         return bills,result
     @app.get(prefix+'/parked')
-    def parked(p=Depends(period),u=Depends(signed_in),s=Depends(db),offset:int=Query(default=0,ge=0),limit:int=Query(default=50,ge=1,le=500)):
+    def parked(request:Request,p=Depends(period),u=Depends(signed_in),s=Depends(db),offset:int=Query(default=0,ge=0),limit:int=Query(default=50,ge=1,le=500)):
+        return cached_read(response_cache,data_version,request,s,'parked',lambda:_parked(s,p,offset,limit),run_id=p[0].id)
+    def _parked(s,p,offset,limit):
         from mop_reco.db import ParkedBillLine
         rows=s.query(ParkedBillLine).filter(ParkedBillLine.run_id==p[0].id,ParkedBillLine.business_date>=str(p[1]),ParkedBillLine.business_date<=str(p[2]))
         if p[3]:rows=rows.filter(store_scope.clause(ParkedBillLine.store,p[3]))
         total=rows.count();records=[{k:getattr(r,k) for k in ['id','business_date','store','bill_no','mop','amount','axis_ref','awaiting_source','reason']} for r in rows.order_by(ParkedBillLine.id).offset(offset).limit(limit).all()]
         return clean({'rows':records,'total':total})
     @app.get(prefix+'/matching')
-    def matching(p=Depends(period),u=Depends(signed_in),s=Depends(db),search:str=Query(default='',max_length=200),offset:int=Query(default=0,ge=0),limit:int=Query(default=50,ge=1,le=500),register:Literal['bills','manual']='bills'):
+    def matching(request:Request,p=Depends(period),u=Depends(signed_in),s=Depends(db),search:str=Query(default='',max_length=200),offset:int=Query(default=0,ge=0),limit:int=Query(default=50,ge=1,le=500),register:Literal['bills','manual']='bills'):
+        return cached_read(response_cache,data_version,request,s,'matching',lambda:_matching(s,p,search,offset,limit,register),run_id=p[0].id)
+    def _matching(s,p,search,offset,limit,register):
         from mop_reco.db import R1BillLine as BillLine
         model=BillLine if register=='bills' else ManualMatch
         rows=s.query(model).filter(model.business_date>=str(p[1]),model.business_date<=str(p[2]))
@@ -224,8 +229,8 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet):
         if not rows:raise HTTPException(422,'No eligible candidates.')
         return clean(bulk_accept.apply(s,data.run_id,rows,u.display_name,data.kind))
     @app.get(prefix+'/refunds')
-    def refund_rows(p=Depends(period),u=Depends(signed_in),s=Depends(db)):
-        return {'rows':clean(refunds.refund_table(s,p[1],p[2],p[3])),'history':clean(refunds.refund_register(s))}
+    def refund_rows(request:Request,p=Depends(period),u=Depends(signed_in),s=Depends(db)):
+        return cached_read(response_cache,data_version,request,s,'refunds',lambda:{'rows':clean(refunds.refund_table(s,p[1],p[2],p[3])),'history':clean(refunds.refund_register(s))},run_id=p[0].id)
     @app.post(prefix+'/refunds/{refund_id}/reverse')
     def reverse_refund(refund_id:int,data:Confirm,u=Depends(signed_in),s=Depends(db)):
         confirmation(data);refunds.reverse_refund(s,refund_id,u.display_name,data.reason);return {'ok':True}
@@ -272,7 +277,9 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet):
         if not first or not last or (slips.empty and deposits.empty):raise HTTPException(409,'No CMS source dates are available for this run. Upload the required source and reconcile first.')
         return cms.build_model(slips,deposits,first,last,cms.opening_from_config(cfg().raw))
     @app.get(prefix+'/cms')
-    def cms_rows(p=Depends(period),u=Depends(signed_in),s=Depends(db)):
+    def cms_rows(request:Request,p=Depends(period),u=Depends(signed_in),s=Depends(db)):
+        return cached_read(response_cache,data_version,request,s,'cms',lambda:_cms_rows(s,p),run_id=p[0].id)
+    def _cms_rows(s,p):
         model=cms_model(s,p[0].id);effective=cms.apply_overrides(model,cms.active_overrides(s))
         blocks=cms.blocks_frame(effective,str(p[1]),str(p[2]));history=cms.all_overrides(s)
         history.insert(0,'id',[r.id for r in s.query(CmsOverride).order_by(CmsOverride.id).all()])
