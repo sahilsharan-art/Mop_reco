@@ -127,10 +127,11 @@ export function Workspace() {
   const active = nav.find((x) => x.to === path);
   async function signOut() {
     setBusy(true);
+    // Figures are dropped first, so a failed logout request never leaves them behind on a shared PC; we only leave the workspace once the server confirms.
+    clearPersistedCache();
+    qc.clear();
     try {
       await api("/auth/logout", { method: "POST" });
-      clearPersistedCache();
-      qc.clear();
       await navigate({ to: "/login" });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Sign out failed.");

@@ -27,6 +27,7 @@ export function UploadsPage() {
   const grid = useQuery({
     queryKey: ["uploads", "coverage"],
     queryFn: () => api<Grid_>("/uploads/coverage"),
+    staleTime: 0, // upload statistics are written by a background thread and are not covered by the data version: always look again on revisit
     // while any stored file is still being read, look again every few seconds
     refetchInterval: (q) => (/"pending":[1-9]/.test(JSON.stringify(q.state.data ?? {})) ? 4000 : false),
   });
@@ -257,6 +258,7 @@ function History({ sources, months, refreshAll }: { sources: Source[]; months: s
   const { data } = useQuery({
     queryKey: ["uploads", "history", qs],
     queryFn: () => api<{ rows: Row[]; total: number }>(`/uploads/history?${qs}`),
+    staleTime: 0, // not covered by the data version (see coverage)
     placeholderData: keepPreviousData,
     refetchInterval: (q) => ((q.state.data?.rows ?? []).some((r) => r["stats"] === "reading") ? 4000 : false),
   });
@@ -387,6 +389,7 @@ function Compare() {
   const { data } = useQuery({
     queryKey: ["uploads", "compare"],
     queryFn: () => api<CompareResp>("/uploads/compare"),
+    staleTime: 0, // not covered by the data version (see coverage)
     enabled: open,
     refetchInterval: (q) => (q.state.data?.exact.state === "running" ? 5000 : false),
   });
