@@ -122,6 +122,39 @@
 - [ ] **Step 4: Prove equivalence** with `scripts/compare_two_runs.py` style checks (before / after payloads equal to the paisa) and re-run the timing report; the route's warm p95 must be under 1.0 s.
 - [ ] **Step 5: Commit** one route per commit.
 
+### Task 4a: The MDR totals are computed once per run (measured: `/drill/mdr` 20.0 s)
+
+**Files:**
+- Create: `app/mop_reco/gateway_frame.py` (the gateway-row builder, MOVED unchanged out of `app/api_v2_drill.py`), `app/mop_reco/gateway_agg.py`, `scripts/backfill_gateway_day_agg.py`, `tests/test_gateway_agg.py`
+- Modify: `app/mop_reco/db.py` (new model), `app/mop_reco/runs.py` (new stage), `app/api_v2_drill.py` (import the moved names; `/drill/mdr` reads the table)
+- Test: `tests/test_v2_drill.py` keeps passing unchanged
+
+**Interfaces:**
+- Produces: `GatewayDayAgg` (table `gateway_day_agg`: `run_id`, `business_date` str ISO, `store`, `gateway`, `channel`, `mode`, `transactions` int, `gross`, `mdr`, `gst`, `net` floats; index `(run_id, business_date, store)`); `gateway_frame.gateway_frame(session, run_id: int, lo: date, hi: date, with_ids: bool, store: str | None = None) -> tuple[DataFrame, list[str]]` (identical result to today's function when `store` is None); `gateway_agg.persist(session, run_id: int, date_from: date, date_to: date) -> int` (rows written; replaces the run's rows; builds month by month so memory stays bounded); `gateway_agg.small_frame(session, run_id: int, lo: date, hi: date, scope) -> tuple[DataFrame, list[str]] | None` returning the same `small` frame and `notes` that `aggregated()` builds today (or `None` when the table holds no rows for the run - an older run), with the store scope applied in SQL by `store_scope.clause`.
+- Consumes: `store_scope.clause`, the existing `_bajaj_modes` (moved with the builder), `runs._stage`.
+
+- [ ] **Step 1: Write the failing tests** in `tests/test_gateway_agg.py`, building a small synthetic warehouse (a few days of Paytm / Axis / Bajaj parquet files for three stores incl. a null store, a Paytm row whose payment mode is neither UPI nor card, a non-SUCCESS row, a Bajaj row with and without a matched bill) the way `tests/test_v2_drill.py` does: `test_persisted_small_frame_equals_the_live_one_for_every_period_and_scope` (full period, a sub-period, one store, a region-style tuple of stores: `small` frames equal after sorting, `notes` equal text for text); `test_rows_are_written_once_per_run_and_replaced_on_a_second_persist`; `test_an_older_run_with_no_rows_returns_none`; `test_the_route_gives_the_same_json_before_and_after_the_table_exists` (`/drill/mdr?mode=digital|card|upi`, bytes equal).
+- [ ] **Step 2: Run** `python -m pytest tests/test_gateway_agg.py -q` - expect FAIL.
+- [ ] **Step 3: Implement.** Move `gateway_frame` and its private helpers (`_dates`, `_files`, `_bajaj_modes`, `_num`, `_store`, the constants they use) to `mop_reco/gateway_frame.py` verbatim, re-import them in `api_v2_drill.py` under the same names (existing tests import them from there). `persist` loops over calendar months of `[date_from, date_to]`, calls `gateway_frame(..., with_ids=False)`, and groups by `(business_date, store, gateway, channel, mode)` INCLUDING the rows the route later excludes (Paytm mode `other`, Bajaj `unclassified`), because the route's notes are derived from them; `small_frame` rebuilds today's `notes` strings from those rows (count and rupees of `other` Paytm and `unclassified` Bajaj in the period, the Bajaj no-GST line) and returns `small` without the `other` rows. Register stage `persist_gateway_day_agg` in `runs.run_reconciliation` right after `persist_mop_day_agg` (needs the saved R1 lines for Bajaj modes); `scripts/backfill_gateway_day_agg.py [run_id]` brings an existing run forward (pattern: `scripts/backfill_txn_day_agg.py`). `/drill/mdr` calls `small_frame` first and falls back to today's `aggregated()` when it returns `None`.
+- [ ] **Step 4: Run** the new tests, `tests/test_v2_drill.py`, `tests/test_v2_drill2.py` - expect PASS.
+- [ ] **Step 5: Backfill and prove on the server** (controller): run the backfill for the latest run, then compare `/drill/mdr` for digital / card / upi at the full period and one month against the live path (same script as the equivalence test, read-only); the route must answer in under 1 s warm. Record the numbers in `docs/PERF_V2.md`.
+- [ ] **Step 6: Commit** - `git commit -m "V2: gateway MDR totals computed once per run (gateway_day_agg); /drill/mdr reads them"`.
+
+### Task 4b: The store's MDR transactions read only that store (measured: `/drill/mdr/transactions` 21.3 s)
+
+**Files:** Modify `app/mop_reco/gateway_frame.py`, `app/api_v2_drill.py`; Test `tests/test_gateway_agg.py`.
+
+**Interfaces:**
+- Produces: `gateway_frame(..., store=<code>)` reads each warehouse partition with a parquet filter on the store column (`pd.read_parquet(path, columns=..., filters=[("store", "==", code)])`) before the transforms; a store of `UNMAPPED` (null / blank store) keeps the full read, because a null / blank match cannot be pushed down. New `gateway_frame.transactions_page(session, run_id, lo, hi, store, mode, limit) -> tuple[DataFrame, int]` returning the newest `limit` rows (sort: `business_date` desc, `gateway`, `txn_id`) and the total row count of that store and mode in the period, reading partitions NEWEST FIRST and stopping once `limit` rows are in hand; the total comes from `gateway_agg` (sum of `transactions` for that store and mode) or, for an older run with no table, from a full pass.
+- Consumes: Task 4a's `GatewayDayAgg`, `gateway_agg.small_frame`.
+
+- [ ] **Step 1: Failing tests:** `test_store_pushdown_gives_the_same_rows_as_the_full_read` (every mode, a store with rows on several days, the UNMAPPED store); `test_newest_first_page_equals_the_head_of_the_full_sort` (limit smaller than the rows, and a date cut mid-way: all of that date's rows are included before the head is taken); `test_total_equals_the_full_count`; `test_the_route_gives_the_same_json_as_before` (`/drill/mdr/transactions`, bytes equal).
+- [ ] **Step 2-4:** run (FAIL), implement (replace the `build()` inside `mdr_transactions`; keep the `MAX_TXN_ROWS` truncation flag), run (PASS) with `tests/test_v2_drill.py`.
+- [ ] **Step 5: Prove on the server:** time `/drill/mdr/transactions` for the three largest stores at the full period, cold and warm (target under 3 s cold, instant warm through Task 3's cache).
+- [ ] **Step 6: Commit** - `git commit -m "V2: MDR transactions of a store read only that store, newest first"`.
+
+---
+
 ### Task 5: The browser cache - one query client, abortable, persisted, version-aware
 
 **Files:**
