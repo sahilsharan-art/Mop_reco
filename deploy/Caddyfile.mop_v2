@@ -16,6 +16,8 @@
 	request_body {
 		max_size 1GB
 	}
+	# compress responses: they were sent uncompressed, and the API JSON and the ~830 KB of JavaScript shrink a lot
+	encode zstd gzip
 	handle /api/mop/* {
 		reverse_proxy 127.0.0.1:8092 {
 			transport http {
