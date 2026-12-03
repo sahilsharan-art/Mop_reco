@@ -3,13 +3,14 @@
 `persist` groups every settled gateway transaction of the run's range by (business date, store, gateway, channel, mode) and writes the totals to
 `gateway_day_agg`; `small_frame` answers the V2 "MDR by store" drill-down from that table in SQL, with the same frame and the same notes the live
 path (`api_v2_drill.aggregated`, which reads about a month of gateway files) builds. A run with no rows in the table is older than it: `small_frame`
-returns None and the caller keeps the live path.
+returns None and the caller keeps the live path - also for a period that reaches outside the range `persist` covered.
 
 Nothing here is a new rule - the rows come from `gateway_frame.gateway_frame`, the builder the live path always used.
 """
 from __future__ import annotations
 
 import calendar
+import json
 import logging
 from datetime import date
 
@@ -17,12 +18,13 @@ import pandas as pd
 from sqlalchemy import func
 
 from . import store_scope
-from .db import GatewayDayAgg
+from .db import GatewayDayAgg, Run
 from .gateway_frame import gateway_frame
 
 logger = logging.getLogger(__name__)
 
 CHUNK = 5000
+NOTES_KEY = "gateway_day_agg"     # Run.notes[NOTES_KEY] = {"date_from", "date_to", "rows"}: the range `persist` actually covered
 GROUP = ["business_date", "store", "gateway", "channel", "mode"]
 SMALL_COLUMNS = ["store", "channel", "mode", "gateway", "transactions", "gross", "mdr", "gst", "net"]
 
@@ -53,14 +55,44 @@ def persist(session, run_id: int, date_from: date, date_to: date) -> int:
             session.execute(GatewayDayAgg.__table__.insert(), records[i:i + CHUNK])
         written += len(records)
         logger.info(f"gateway_day_agg run {run_id}: {lo}..{hi} -> {len(records):,} rows")
+    _record_range(session, run_id, date_from, date_to, written)
     session.commit()
     return written
+
+
+def _record_range(session, run_id: int, date_from: date, date_to: date, rows: int) -> None:
+    """Remember, on the run itself, the range `persist` covered. `small_frame` only answers a period inside it: the live path reads every warehouse
+    file of the period (including rows dated outside the run, e.g. the 1 October rows of a September file), the stored totals never saw those."""
+    run = session.get(Run, run_id)
+    if run is None:
+        return
+    try:
+        notes = json.loads(run.notes) if run.notes else {}
+    except ValueError:
+        notes = {}
+    if not isinstance(notes, dict):
+        return
+    notes[NOTES_KEY] = {"date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "rows": rows}
+    run.notes = json.dumps(notes, default=str)
+
+
+def persisted_range(session, run_id: int):
+    """(first, last) date `persist` covered for this run, or None when it never ran (or the run notes do not say)."""
+    run = session.get(Run, run_id)
+    try:
+        info = (json.loads(run.notes) if run is not None and run.notes else {}).get(NOTES_KEY)
+        return date.fromisoformat(info["date_from"]), date.fromisoformat(info["date_to"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def small_frame(session, run_id: int, lo: date, hi: date, scope):
     """(small, notes) exactly as `api_v2_drill.aggregated` builds them (small: store, channel, mode, gateway, transactions, gross, mdr, gst, net;
     notes: what the period holds that no figure counts), read from the stored totals. None when the run has no stored rows (an older run)."""
     A = GatewayDayAgg
+    covered = persisted_range(session, run_id)
+    if covered is None or lo < covered[0] or hi > covered[1]:
+        return None            # an older run, or a period reaching past what was stored: the caller keeps the live path (the only one that sees those files)
     if session.query(A.id).filter(A.run_id == run_id).first() is None:
         return None
     cols = [A.store, A.channel, A.mode, A.gateway]

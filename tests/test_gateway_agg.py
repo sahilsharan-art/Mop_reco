@@ -18,10 +18,10 @@ from mop_reco import store_sheet_source as source  # noqa: E402
 from mop_reco.db import GatewayDayAgg, R1BillLine  # noqa: E402
 from mop_reco.gateway_frame import gateway_frame  # noqa: E402
 
-DATES = ['2026-01-01', '2026-01-31', '2026-02-01', '2026-02-02']      # two months, so a month boundary and a sub-period both mean something
+DATES = ['2026-01-01', '2026-01-10', '2026-01-20', '2026-01-31', '2026-02-01', '2026-02-02']      # two months, so a month boundary and a sub-period both mean something
 FULL = (date(2026, 1, 1), date(2026, 2, 2))
 JANUARY = (date(2026, 1, 1), date(2026, 1, 31))
-FEBRUARY = (date(2026, 2, 1), date(2026, 2, 28))
+FEBRUARY = (date(2026, 2, 1), date(2026, 2, 2))
 
 
 @pytest.fixture
@@ -75,7 +75,7 @@ def test_persisted_small_frame_equals_the_live_one_for_every_period_and_scope(wo
     c, f, h = world
     with f() as s:
         gateway_agg.persist(s, 1, *FULL)
-        for period in (FULL, JANUARY, FEBRUARY, (date(2026, 1, 31), date(2026, 2, 1))):
+        for period in (FULL, JANUARY, FEBRUARY, (date(2026, 1, 31), date(2026, 2, 1)), (date(2026, 1, 15), date(2026, 2, 1)), (date(2026, 1, 10), date(2026, 1, 20))):
             for scope in (None, 'DEMO-A', ('DEMO-A', 'DEMO-B'), '(unmapped)'):
                 live_small, live_notes = _live(s, period, scope)
                 small, notes = gateway_agg.small_frame(s, 1, period[0], period[1], scope)
@@ -105,7 +105,8 @@ def test_rows_are_written_once_per_run_and_replaced_on_a_second_persist(world):
         # a persist over a narrower range replaces the run's rows with that range's rows
         narrow = gateway_agg.persist(s, 1, *JANUARY)
         assert 0 < narrow < first and s.query(GatewayDayAgg).filter(GatewayDayAgg.run_id == 1).count() == narrow
-        assert gateway_agg.small_frame(s, 1, *FEBRUARY, None)[0].empty
+        assert gateway_agg.small_frame(s, 1, *JANUARY, None) is not None
+        assert gateway_agg.small_frame(s, 1, *FEBRUARY, None) is None                    # outside what the second persist covered: the live path answers
 
 
 def test_an_older_run_with_no_rows_returns_none(world):
@@ -145,6 +146,38 @@ def test_the_route_gives_the_same_json_before_and_after_the_table_exists(world):
     for q, b, a in zip(queries, before, after):
         assert a == b, q
     assert any(b'"rows":[{' in b for b in before)                                         # the comparison was not between two empty answers
+
+
+def _write_outside_partition(wh, d):
+    """Gateway rows dated outside the run (the 1 October rows a September file leaves behind, CLAUDE.md 6.25)."""
+    pd.DataFrame({'transaction_id': ['PX1', 'PX2'], 'business_date': d, 'store': ['DEMO-A', 'DEMO-B'], 'status': 'SUCCESS', 'transaction_type': 'ACQUIRING',
+                  'payment_mode': ['UPI', 'CREDIT_CARD'], 'amount': [111.11, 222.22], 'commission': [1.11, 2.22], 'gst': [0.2, 0.4], 'settled_amount': [109.8, 219.6]}
+                 ).to_parquet(wh / 'paytm_settlement' / f'{d}.parquet')
+
+
+def test_a_period_reaching_past_the_persisted_range_falls_back_to_the_live_path(world):
+    c, f, h = world
+    _write_outside_partition(source.WAREHOUSE, '2026-03-05')
+    wide = 'mode=digital&date_from=2026-01-01&date_to=2026-03-31'
+    inside = 'mode=digital&date_from=2026-01-01&date_to=2026-02-02'
+
+    def read(q):
+        c.app.state.response_cache.clear()
+        from api_v2_drill import _cache
+        _cache.items.clear()
+        r = c.get(f'/api/mop/drill/mdr?{q}')
+        assert r.status_code == 200, r.text
+        return r.content
+
+    live_wide, live_inside = read(wide), read(inside)
+    assert live_wide != live_inside                                                   # the outside partition really changes the figures
+    with f() as s:
+        gateway_agg.persist(s, 1, *FULL)
+        assert gateway_agg.small_frame(s, 1, date(2026, 1, 1), date(2026, 3, 31), None) is None            # reaches past the stored range
+        assert gateway_agg.small_frame(s, 1, date(2025, 12, 1), date(2026, 2, 2), None) is None            # reaches before it
+        assert gateway_agg.small_frame(s, 1, *FULL, None) is not None                                      # inside: the stored path is used
+    assert read(wide) == live_wide                                                    # fell back: the outside rows are still counted
+    assert read(inside) == live_inside
 
 
 def test_gateway_frame_include_other_keeps_the_other_rows_and_the_default_does_not(world):

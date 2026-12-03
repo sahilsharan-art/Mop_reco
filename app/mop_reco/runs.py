@@ -379,7 +379,8 @@ def run_reconciliation(config: Config, session, date_from=None, date_to=None,
         with _stage(session, run, timings, "persist_gateway_day_agg"):
             if has_lines:
                 try:
-                    gateway_agg_report = {"rows": gateway_agg.persist(session, run.id, agg_from, agg_to)}
+                    gateway_agg_report = {"rows": gateway_agg.persist(session, run.id, agg_from, agg_to),
+                                          "date_from": agg_from.isoformat(), "date_to": agg_to.isoformat()}
                 except Exception as exc:  # noqa: BLE001 - derived data; never fail the run for it
                     session.rollback()
                     logger.warning(f"run {run.id}: gateway_day_agg not written ({type(exc).__name__}: {str(exc)[:200]})")
