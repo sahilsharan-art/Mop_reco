@@ -29,6 +29,8 @@ import {
 import { bootstrapQuery, noticesQuery, api, type Filter, type Bootstrap, type Notice } from "../lib/api";
 import { PasswordDialog } from "./screens/PasswordDialog";
 import { setUnit, useUnit } from "../lib/unit";
+import { useDataVersionWatcher } from "../lib/dataVersion";
+import { clearPersistedCache } from "../lib/queryPersist";
 import { DrillProvider } from "./Drill";
 import { Button, Pill } from "./ui";
 import { toast } from "sonner";
@@ -119,6 +121,7 @@ export function Workspace() {
     .map((r) => r.store);
   const storeChoices = hier?.has_any ? storeList : bootstrap.stores;
   const qc = useQueryClient();
+  useDataVersionWatcher();
   const navigate = useNavigate();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const active = nav.find((x) => x.to === path);
@@ -126,6 +129,7 @@ export function Workspace() {
     setBusy(true);
     try {
       await api("/auth/logout", { method: "POST" });
+      clearPersistedCache();
       qc.clear();
       await navigate({ to: "/login" });
     } catch (e) {

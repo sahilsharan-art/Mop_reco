@@ -90,7 +90,7 @@ export function DrillProvider({ children }: { children: ReactNode }) {
 /* ---------------------------------------------------------------------------------------------------------------------- pieces */
 function useDrillData<T>(path: string, extra: Record<string, string>) {
   const { filter } = useWorkspace();
-  return useQuery({ queryKey: ["screen", "drill", path, params(filter, extra)], queryFn: () => api<T>(`${path}?${params(filter, extra)}`), retry: false, staleTime: 120000 });
+  return useQuery({ queryKey: ["screen", "drill", path, params(filter, extra)], queryFn: ({ signal }) => api<T>(`${path}?${params(filter, extra)}`, { signal }), retry: false });
 }
 
 function Exact({ value, label, formula, note }: { value: number; label: string; formula?: string; note?: string }) {

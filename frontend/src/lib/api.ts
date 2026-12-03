@@ -1,4 +1,7 @@
 import { queryOptions } from '@tanstack/react-query';
+import { isAbortError } from './abort';
+import { clearPersistedCache } from './queryPersist';
+export { isAbortError };
 export type Row = Record<string, unknown>;
 export interface User { id: number; username: string; display_name: string; role: 'admin' | 'user'; active: boolean; must_change_password: boolean; }
 export interface Bootstrap { user: User; run_id: number | null; date_from: string; date_to: string; stores: string[]; hierarchy?: Hierarchy; runs: Row[]; masters: { key: string; title: string }[]; sources: { key: string; title: string; extensions: string[]; month_specific: boolean; note: string }[]; }
@@ -16,18 +19,20 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
  const headers = new Headers(options.headers);
  if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type','application/json');
  if (options.method && options.method !== 'GET') headers.set('X-CSRF-Token',csrf());
+ // options may carry an AbortSignal (TanStack passes one so a request is cancelled when its page is left); an abort is rethrown as-is, never wrapped in ApiError.
  const response = await fetch('/api/mop'+path, {...options,headers,credentials:'same-origin'});
+ if (response.status === 401) clearPersistedCache();
  if (!response.ok) { const body = await response.json().catch(()=>null); throw new ApiError(response.status,typeof body?.detail==='string'?body.detail:`Request failed (${response.status}).`); }
  return response.json() as Promise<T>;
 }
-export const meQuery = queryOptions({queryKey:['me'],queryFn:()=>api<User>('/auth/me'),retry:false,staleTime:30000});
-export const bootstrapQuery = queryOptions({queryKey:['bootstrap'],queryFn:()=>api<Bootstrap>('/bootstrap'),retry:false,staleTime:30000});
+export const meQuery = queryOptions({queryKey:['me'],queryFn:({signal})=>api<User>('/auth/me',{signal}),retry:false,staleTime:30000});
+export const bootstrapQuery = queryOptions({queryKey:['bootstrap'],queryFn:({signal})=>api<Bootstrap>('/bootstrap',{signal}),retry:false,staleTime:30000});
 // Screens do not poll: Summary / Cash / Float cost seconds to compute and used to be re-run every minute per open tab. Only a screen that
-// shows something changing (a run in progress) passes a poll interval; everything else is fresh for two minutes and refreshed by Apply / a save.
-export const screenQuery = (path:string, pollMs = 0) => queryOptions({queryKey:['screen',path],queryFn:()=>api<TableData | Summary>(path),retry:false,staleTime:120000,refetchInterval:pollMs||false});
+// shows something changing (a run in progress) passes a poll interval; everything else is fresh for the client's 5 minutes (queryClient.ts), refreshed by Apply / a save / the data-version watcher.
+export const screenQuery = (path:string, pollMs = 0) => queryOptions({queryKey:['screen',path],queryFn:({signal})=>api<TableData | Summary>(path,{signal}),retry:false,refetchInterval:pollMs||false});
 /** A typed read for the screens that carry their own sections. The key starts with 'screen', so every save that refreshes the screens refreshes these too. */
-export const apiQuery = <T,>(path: string, enabled = true) => queryOptions({queryKey:['screen',path],queryFn:()=>api<T>(path),retry:false,staleTime:120000,enabled});
-export const noticesQuery = (filter: Filter) => queryOptions({queryKey:['notices',params(filter)],queryFn:()=>api<{run_id:number;notices:Notice[]}>('/notices?'+params(filter)),retry:false,staleTime:120000});
+export const apiQuery = <T,>(path: string, enabled = true) => queryOptions({queryKey:['screen',path],queryFn:({signal})=>api<T>(path,{signal}),retry:false,enabled});
+export const noticesQuery = (filter: Filter) => queryOptions({queryKey:['notices',params(filter)],queryFn:({signal})=>api<{run_id:number;notices:Notice[]}>('/notices?'+params(filter),{signal}),retry:false});
 export async function download(path:string) { const response=await fetch('/api/mop'+path,{credentials:'same-origin'}); if(!response.ok) { const body=await response.json().catch(()=>null); throw new ApiError(response.status,body?.detail??'Export failed.'); } const url=URL.createObjectURL(await response.blob());const a=document.createElement('a');a.href=url;a.download=response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]??'mop-export.xlsx';a.click();URL.revokeObjectURL(url); }
 import { currentUnit } from './unit';
 const FULL = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2});
