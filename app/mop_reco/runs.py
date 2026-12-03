@@ -23,6 +23,7 @@ from . import ingest as ingest_mod
 from . import store_sheet_source
 from .config import Config
 from . import cms_blocks
+from . import gateway_agg
 from . import lifecycle
 from . import master_gaps
 from . import store_tasks
@@ -371,6 +372,21 @@ def run_reconciliation(config: Config, session, date_from=None, date_to=None,
             else:
                 mop_agg_report = {"rows": 0, "elapsed": 0.0}
 
+        # The gateway MDR totals (2026-12-03): what each gateway settled, with its MDR and GST, per date x store x gateway x channel x mode - so the
+        # V2 "MDR by store" drill-down reads a table instead of grouping ~6 M gateway-file rows per click. After persist_mop_day_agg because Bajaj's
+        # UPI / card split comes from the matched bill lines saved above; same range as the aggregates above. Not fatal: a run without the rows
+        # keeps the live path (the table is derived; it is rebuilt by scripts/backfill_gateway_day_agg.py).
+        with _stage(session, run, timings, "persist_gateway_day_agg"):
+            if has_lines:
+                try:
+                    gateway_agg_report = {"rows": gateway_agg.persist(session, run.id, agg_from, agg_to)}
+                except Exception as exc:  # noqa: BLE001 - derived data; never fail the run for it
+                    session.rollback()
+                    logger.warning(f"run {run.id}: gateway_day_agg not written ({type(exc).__name__}: {str(exc)[:200]})")
+                    gateway_agg_report = {"rows": 0, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+            else:
+                gateway_agg_report = {"rows": 0}
+
         # The Card/UPI aggregate (2026-09-19, docs/MOP_PAYMENT_MODE.md) is
         # written date by date inside the matcher's loop above - payment_mode
         # only exists after matching, so it cannot be rebuilt later from raw POS.
@@ -512,6 +528,7 @@ def run_reconciliation(config: Config, session, date_from=None, date_to=None,
             "manual_overlay": manual_result,
             "store_day_agg": agg_report,
             "mop_day_agg": mop_agg_report,
+            "gateway_day_agg": gateway_agg_report,
             "digital_mode_agg": digital_mode_report,
             "timings": timings,
             "masters_preflight": master_preflight,

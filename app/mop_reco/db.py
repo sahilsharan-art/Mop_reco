@@ -28,6 +28,7 @@ from sqlalchemy import (
     text,
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     Numeric,
@@ -643,6 +644,33 @@ class TxnDayAgg(Base):
     consumed_v = Column(Numeric, nullable=True)
 
     __table_args__ = (Index("ix_txn_day_agg_run_date_store", "run_id", "business_date", "store"),)
+
+
+class GatewayDayAgg(Base):
+    """Per run, per business date, store, gateway, channel and payment mode (2026-12-03): what the gateways settled - the gross, the MDR, the GST and
+    the net - and how many transactions that is. The V2 "MDR by store" drill-down reads this instead of grouping about 6 M gateway-file rows
+    on every cold click (measured 20 s on the full April-November period).
+
+    Built once per run by `gateway_agg.persist` from the same gateway-row builder the live path uses (`gateway_frame.gateway_frame`). It holds
+    EVERY row the live path counts or reports, including the Paytm rows whose payment mode is neither UPI nor card (mode `other`) and the Bajaj
+    rows with no matched bill (mode `unclassified`), because the drill-down's notes name them. `store` is "(unmapped)" for a transaction whose
+    MID resolves to no store, exactly as the live path labels it. A run with no rows here is older than this table and keeps using the live path."""
+    __tablename__ = "gateway_day_agg"
+
+    id = Column(Integer, primary_key=True)
+    run_id = Column(Integer, ForeignKey("runs.id"), nullable=False)
+    business_date = Column(String, nullable=False)
+    store = Column(String, nullable=False)
+    gateway = Column(String, nullable=False)
+    channel = Column(String, nullable=False)
+    mode = Column(String, nullable=False)
+    transactions = Column(Integer, nullable=False)
+    gross = Column(Float, nullable=False)
+    mdr = Column(Float, nullable=False)
+    gst = Column(Float, nullable=False)
+    net = Column(Float, nullable=False)
+
+    __table_args__ = (Index("ix_gateway_day_agg_run_date_store", "run_id", "business_date", "store"),)
 
 
 class ParkedBillLine(Base):

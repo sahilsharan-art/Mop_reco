@@ -1,0 +1,162 @@
+"""The gateway MDR totals computed once per run (gateway_day_agg, 2026-12-03): the stored totals must give the V2 MDR drill-down exactly what the
+live path (grouping the gateway files) gives - same frame, same notes, same JSON. Synthetic data in a temporary warehouse and database only."""
+import sys
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+import pytest
+from pandas.testing import assert_frame_equal
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'app'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_api_v2 import setup, login  # noqa: E402,F401
+from mop_reco import gateway_agg, store_scope  # noqa: E402
+from mop_reco import store_sheet_source as source  # noqa: E402
+from mop_reco.db import GatewayDayAgg, R1BillLine  # noqa: E402
+from mop_reco.gateway_frame import gateway_frame  # noqa: E402
+
+DATES = ['2026-01-01', '2026-01-31', '2026-02-01', '2026-02-02']      # two months, so a month boundary and a sub-period both mean something
+FULL = (date(2026, 1, 1), date(2026, 2, 2))
+JANUARY = (date(2026, 1, 1), date(2026, 1, 31))
+FEBRUARY = (date(2026, 2, 1), date(2026, 2, 28))
+
+
+@pytest.fixture
+def world(setup, tmp_path, monkeypatch):
+    c, f = setup
+    wh = tmp_path / 'warehouse'
+    for name in ('paytm_settlement', 'axis_edc', 'bajaj'):
+        (wh / name).mkdir(parents=True)
+    monkeypatch.setattr(source, 'WAREHOUSE', wh)
+    from api_v2_drill import _cache
+    _cache.items.clear()
+    for k, d in enumerate(DATES):
+        x = 1 + k / 7                                                                  # awkward fractions, so float sums are not accidentally exact
+        pd.DataFrame({
+            'transaction_id': [f'P{k}{i}' for i in range(8)], 'business_date': d,
+            'store': ['DEMO-A', 'DEMO-A', 'DEMO-B', 'DEMO-A', 'DEMO-A', None, 'DEMO-B', ''],
+            'status': ['SUCCESS', 'SUCCESS', 'SUCCESS', 'FAILED', 'SUCCESS', 'SUCCESS', 'SUCCESS', 'SUCCESS'],
+            'transaction_type': ['ACQUIRING'] * 6 + ['REFUND', 'ACQUIRING'],
+            'payment_mode': ['UPI', 'CREDIT_CARD', 'DEBIT_CARD', 'UPI', 'WALLET', 'UPI', 'UPI', 'DEBIT_CARD'],
+            'amount': [1000.37 * x, 2000.11 * x, 3000.53 * x, 9999.0, 50.07 * x, 700.19 * x, 12.0, 80.31 * x],
+            'commission': [0.37 * x, 14.13 * x, 21.07 * x, 99.0, 1.01 * x, 5.17 * x, 0.0, 0.61 * x],
+            'gst': [0.07 * x, 2.52 * x, 3.78 * x, 9.0, 0.1 * x, 0.93 * x, 0.0, 0.11 * x],
+            'settled_amount': [999.93 * x, 1983.46 * x, 2975.68 * x, 0.0, 48.96 * x, 694.09 * x, 0.0, 79.59 * x]}
+        ).to_parquet(wh / 'paytm_settlement' / f'{d}.parquet')
+        pd.DataFrame({'RRN': [f'A{k}1', f'A{k}2'], 'business_date': d, 'store': ['DEMO-A', None], 'GROSS_AMT': [500.33 * x, 61.77 * x],
+                      'MDR': [3.51 * x, 0.43 * x], 'GST': [0.63 * x, 0.07 * x], 'NET_AMT': [496.19 * x, 61.27 * x]}).to_parquet(wh / 'axis_edc' / f'{d}.parquet')
+        pd.DataFrame({'Transaction Id': [f'J{k}1', f'J{k}2', f'J{k}3', f'J{k}4'], 'business_date': d, 'store': ['DEMO-A', 'DEMO-A', 'DEMO-B', 'DEMO-B'],
+                      'Transaction Amount': [400.13 * x, 600.29 * x, 150.41 * x, 99.0], 'Transaction Status': ['Success', 'SUCCESS', 'SUCCESS', 'FAILED'],
+                      'Total MDR': [2.03 * x, 3.01 * x, 0.77 * x, 0.0], 'Net Amount': [398.1 * x, 597.28 * x, 149.64 * x, 0.0]}).to_parquet(wh / 'bajaj' / f'{d}.parquet')
+    with f() as s:
+        for k, d in enumerate(DATES):
+            s.add(R1BillLine(run_id=1, business_date=d, store='DEMO-A', bill_no=f'BJ{k}1', line_seq=1, mop='Bajajpay Card', mop_class='digital', amount=400.0,
+                             matched=True, status='matched', matched_gateway='bajaj', matched_txn_ref=f'J{k}1'))
+            s.add(R1BillLine(run_id=1, business_date=d, store='DEMO-B', bill_no=f'BJ{k}3', line_seq=1, mop='Bajajpay UPI', mop_class='digital', amount=150.0,
+                             matched=True, status='matched', matched_gateway='bajaj', matched_txn_ref=f'J{k}3'))      # J{k}2 has no bill: 'unclassified'
+        s.commit()
+    return c, f, login(c)
+
+
+def _live(s, period, scope):
+    """What api_v2_drill.aggregated + the store mask give today."""
+    frame, notes = gateway_frame(s, 1, period[0], period[1], False)
+    small = frame.groupby(['store', 'channel', 'mode', 'gateway'], as_index=False).agg(
+        transactions=('gross', 'size'), gross=('gross', 'sum'), mdr=('mdr', 'sum'), gst=('gst', 'sum'), net=('net', 'sum'))
+    if scope:
+        small = small[store_scope.mask(small['store'], scope)]
+    return small.reset_index(drop=True), notes
+
+
+def test_persisted_small_frame_equals_the_live_one_for_every_period_and_scope(world):
+    c, f, h = world
+    with f() as s:
+        gateway_agg.persist(s, 1, *FULL)
+        for period in (FULL, JANUARY, FEBRUARY, (date(2026, 1, 31), date(2026, 2, 1))):
+            for scope in (None, 'DEMO-A', ('DEMO-A', 'DEMO-B'), '(unmapped)'):
+                live_small, live_notes = _live(s, period, scope)
+                small, notes = gateway_agg.small_frame(s, 1, period[0], period[1], scope)
+                assert list(small.columns) == list(live_small.columns), (period, scope)
+                assert_frame_equal(small, live_small, check_exact=False, rtol=1e-12, obj=f'{period} {scope}')
+                assert notes == live_notes, (period, scope)
+
+
+def test_the_stored_totals_keep_the_rows_the_notes_are_built_from(world):
+    c, f, h = world
+    with f() as s:
+        gateway_agg.persist(s, 1, *FULL)
+        rows = s.query(GatewayDayAgg).filter(GatewayDayAgg.run_id == 1).all()
+        assert {(r.gateway, r.mode) for r in rows} >= {('paytm', 'other'), ('bajaj', 'unclassified'), ('bajaj', 'card'), ('bajaj', 'upi'), ('axis', 'card')}
+        assert any(r.store == '(unmapped)' for r in rows)                                # a null or blank store is labelled, as the live path labels it
+        _, notes = gateway_agg.small_frame(s, 1, *FULL, None)
+        assert any('neither UPI nor card' in n for n in notes) and any('no matched bill' in n for n in notes)
+
+
+def test_rows_are_written_once_per_run_and_replaced_on_a_second_persist(world):
+    c, f, h = world
+    with f() as s:
+        first = gateway_agg.persist(s, 1, *FULL)
+        assert first > 0 and s.query(GatewayDayAgg).filter(GatewayDayAgg.run_id == 1).count() == first
+        assert gateway_agg.persist(s, 1, *FULL) == first                                 # replaced, never appended
+        assert s.query(GatewayDayAgg).filter(GatewayDayAgg.run_id == 1).count() == first
+        # a persist over a narrower range replaces the run's rows with that range's rows
+        narrow = gateway_agg.persist(s, 1, *JANUARY)
+        assert 0 < narrow < first and s.query(GatewayDayAgg).filter(GatewayDayAgg.run_id == 1).count() == narrow
+        assert gateway_agg.small_frame(s, 1, *FEBRUARY, None)[0].empty
+
+
+def test_an_older_run_with_no_rows_returns_none(world):
+    c, f, h = world
+    with f() as s:
+        assert gateway_agg.small_frame(s, 1, *FULL, None) is None
+        gateway_agg.persist(s, 1, *FULL)
+        assert gateway_agg.small_frame(s, 1, *FULL, None) is not None
+        assert gateway_agg.small_frame(s, 2, *FULL, None) is None                        # another run has none
+
+
+def test_the_route_gives_the_same_json_before_and_after_the_table_exists(world):
+    c, f, h = world
+    queries = [f'mode={m}&date_from=2026-01-01&date_to=2026-02-02{extra}' for m in ('digital', 'card', 'upi')
+               for extra in ('', '&store=DEMO-A', '&store=DEMO-B,DEMO-A')]
+    queries += [f'mode={m}&date_from=2026-01-01&date_to=2026-01-31' for m in ('digital', 'card', 'upi')]
+
+    def read_all():
+        c.app.state.response_cache.clear()
+        from api_v2_drill import _cache
+        _cache.items.clear()
+        out = []
+        for q in queries:
+            r = c.get(f'/api/mop/drill/mdr?{q}')
+            assert r.status_code == 200, (q, r.text)
+            out.append(r.content)
+        return out
+
+    with f() as s:
+        assert s.query(GatewayDayAgg).count() == 0
+    before = read_all()
+    with f() as s:
+        gateway_agg.persist(s, 1, *FULL)
+        assert s.query(GatewayDayAgg).count() > 0
+    after = read_all()
+    assert len(before) == len(after) == len(queries)
+    for q, b, a in zip(queries, before, after):
+        assert a == b, q
+    assert any(b'"rows":[{' in b for b in before)                                         # the comparison was not between two empty answers
+
+
+def test_gateway_frame_include_other_keeps_the_other_rows_and_the_default_does_not(world):
+    c, f, h = world
+    with f() as s:
+        plain, notes_plain = gateway_frame(s, 1, *FULL, False)
+        kept, notes_kept = gateway_frame(s, 1, *FULL, False, include_other=True)
+        assert 'other' not in set(plain['mode'])
+        other = kept[kept['mode'] == 'other']
+        assert len(other) == len(DATES) and set(other['channel']) == {'Paytm other'}
+        assert len(kept) == len(plain) + len(other)
+        assert notes_plain == notes_kept
+        assert_frame_equal(kept[kept['mode'] != 'other'].reset_index(drop=True), plain)
+        only_a, _ = gateway_frame(s, 1, *FULL, False, store='DEMO-A')
+        assert set(only_a['store']) == {'DEMO-A'} and len(only_a) == int((plain['store'] == 'DEMO-A').sum())
