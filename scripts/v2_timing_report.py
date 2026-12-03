@@ -2,7 +2,7 @@
 
     python scripts/v2_timing_report.py [--log logs/v2_timing.log] [--since 2026-12-03T09:00:00]
 
-The log holds every request slower than the threshold plus a 1-in-20 sample of the rest, so n is a floor and p50 leans slow; use it to
+The log holds every request by default (if `sample_every` is raised: the slow ones plus a sample, so n is a floor and p50 leans slow); use it to
 compare before / after, route by route. Read-only."""
 import argparse
 import json
