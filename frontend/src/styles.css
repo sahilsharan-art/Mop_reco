@@ -1976,3 +1976,36 @@ td.heat-neg {
 .task-store-table td.numeric { text-align: right; font-variant-numeric: tabular-nums; }
 .task-store-table tbody tr:nth-child(even) td { background: var(--surface, #fff); }
 .task-store-total td { font-weight: 700; }
+/* a page heading with its title removed keeps its buttons on the right (2026-12-03) */
+.section-heading > .toolbar-actions:only-child { margin-left: auto; }
+
+/* Store Task dashboard (2026-12-03): four status tiles with their share of all tasks, then the live tasks by type */
+.task-dash { display: grid; gap: 16px; margin-bottom: 18px; }
+.task-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.task-kpi { position: relative; display: grid; gap: 4px; padding: 16px 18px 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); box-shadow: var(--shadow-soft); overflow: hidden; }
+.task-kpi::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: linear-gradient(90deg, oklch(0.7 0.2 35), oklch(0.78 0.16 75)); }
+.task-kpi-done::before { background: linear-gradient(90deg, var(--success), oklch(0.7 0.16 175)); }
+.task-kpi-label { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--muted-foreground); }
+.task-kpi-count { font-size: 30px; line-height: 1.1; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--foreground); }
+button.task-kpi-count { justify-self: start; text-align: left; }
+.task-kpi-value { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--foreground); }
+.task-kpi-bar { height: 6px; border-radius: 999px; background: var(--muted); overflow: hidden; margin-top: 6px; }
+.task-kpi-bar > i { display: block; height: 100%; border-radius: 999px; background: var(--primary); }
+.task-kpi-done .task-kpi-bar > i { background: var(--success); }
+.task-kpi small { font-size: 11px; color: var(--muted-foreground); }
+.task-type-card { border: 1px solid var(--border); border-radius: 14px; background: var(--card); box-shadow: var(--shadow-soft); padding: 16px 18px 8px; }
+.task-type-card > header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+.task-type-card h3 { font-size: 14px; font-weight: 700; }
+.task-type-card > header span { font-size: 12px; color: var(--muted-foreground); }
+.task-type-table { width: 100%; border-collapse: collapse; }
+.task-type-table th, .task-type-table td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; font-size: 13px; height: auto; background: transparent; }
+.task-type-table thead th { position: static; color: var(--muted-foreground); background: transparent; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; font-weight: 700; }
+.task-type-table tbody tr:last-child td { border-bottom: 0; }
+.task-type-table tbody tr:nth-child(even) td { background: transparent; }
+.task-type-table .numeric { text-align: right; font-variant-numeric: tabular-nums; }
+.task-type-table td:first-child { font-weight: 600; }
+.task-type-share { width: 34%; }
+.task-type-share .task-kpi-bar { margin-top: 0; display: inline-block; width: calc(100% - 46px); vertical-align: middle; }
+.task-type-share small { display: inline-block; width: 42px; text-align: right; font-size: 11px; color: var(--muted-foreground); }
+@media (max-width: 900px) { .task-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .task-kpis { grid-template-columns: 1fr; } .task-type-share { display: none; } }

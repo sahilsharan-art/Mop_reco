@@ -349,9 +349,10 @@ def test_the_task_summary_counts_live_tasks_by_type_with_their_stores_and_value(
     _task(f, 14, 'cms_not_done', 'DEMO-A', 4000.0)
     login(c)
     rows = {r['type']: r for r in c.get('/api/mop/summary/task-types').json()['rows']}
-    assert rows['open_bill'] == {'type': 'open_bill', 'label': 'Open bill', 'stores': 2, 'tasks': 3, 'value': 1450.0}
+    assert rows['open_bill'] == {'type': 'open_bill', 'label': 'Open bill', 'stores': 2, 'tasks': 3, 'value': 1450.0, 'amount': 1450.0}
     assert rows['cms_not_done']['stores'] == 1 and rows['cms_not_done']['tasks'] == 1 and rows['cms_not_done']['value'] == 4000.0
     assert rows['high_float']['tasks'] == 1 and rows['high_float']['value'] is None      # a float has no single value to total: shown as a dash
+    assert rows['high_float']['amount'] == 10000.0 and rows['open_bill']['amount'] == 1450.0   # the Store Task tab shows the float figure too
     assert [r['type'] for r in c.get('/api/mop/summary/task-types').json()['rows']] == ['open_bill', 'cms_not_done', 'high_float']
 
 

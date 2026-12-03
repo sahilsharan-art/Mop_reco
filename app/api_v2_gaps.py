@@ -241,7 +241,8 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
                         .with_entities(func.count(func.distinct(StoreTask.store))).scalar() or 0)
             # a float is a balance, not an amount owed: it has no single value to total, so the parent row shows a dash (as the old Summary did)
             rows.append({"type": kind, "label": rec[0], "stores": int(stores_n), "tasks": int(rec[1]),
-                         "value": None if kind == tasks.HIGH_FLOAT else round(float(rec[2]), 2)})
+                         "value": None if kind == tasks.HIGH_FLOAT else round(float(rec[2]), 2),
+                         "amount": round(float(rec[2]), 2)})   # the figure itself, for a screen that shows the float too (Store Task)
         return clean({"rows": rows})
 
     @app.get(prefix + "/summary/task-types/{task_type}")

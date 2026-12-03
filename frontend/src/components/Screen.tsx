@@ -64,6 +64,7 @@ const ADDITIVE =
 import { ReviewAction } from "./ReviewAction";
 import { BulkUpload } from "./screens/BulkUpload";
 import { SummaryView } from "./screens/SummaryView";
+import { TaskDashboard } from "./screens/TaskDashboard";
 import { RecordModal } from "./screens/RecordModal";
 import { MasterModal } from "./screens/MasterModal";
 import { CreateUser } from "./screens/CreateUser";
@@ -165,20 +166,23 @@ export function Screen({ kind }: { kind: ScreenKind }) {
   return (
     <div aria-busy={updating} style={updating ? { opacity: 0.6, transition: "opacity .15s" } : undefined}>
       <div className="section-heading">
+        {/* the page title and its record count are not shown on Store Task and Cash Position (2026-12-03); the buttons stay */}
+        {kind === "tasks" || kind === "cash" ? null : (
         <div>
-          <h2>{titles[kind]}</h2>
-          <p>
-            {typeof table.total === "number"
-              ? `${table.total.toLocaleString("en-IN")} records${
-                  table.groups
-                    ? ` · not received ${money(table.groups.not_received.value)} (${table.groups.not_received.count.toLocaleString("en-IN")}) · received, not billed ${money(table.groups.received_not_billed.value)} (${table.groups.received_not_billed.count.toLocaleString("en-IN")})`
-                    : ""
-                }`
-              : kind === "masters"
-                ? `Version ${table.version ?? "—"}`
-                : "Account administration"}
-          </p>
-        </div>
+            <h2>{titles[kind]}</h2>
+            <p>
+              {typeof table.total === "number"
+                ? `${table.total.toLocaleString("en-IN")} records${
+                    table.groups
+                      ? ` · not received ${money(table.groups.not_received.value)} (${table.groups.not_received.count.toLocaleString("en-IN")}) · received, not billed ${money(table.groups.received_not_billed.value)} (${table.groups.received_not_billed.count.toLocaleString("en-IN")})`
+                      : ""
+                  }`
+                : kind === "masters"
+                  ? `Version ${table.version ?? "—"}`
+                  : "Account administration"}
+            </p>
+          </div>
+        )}
         <div className="toolbar-actions">
           {["tasks", "cash", "float", "exceptions"].includes(kind) ? (
             <Button variant="secondary" onClick={exportData}>
@@ -234,24 +238,7 @@ export function Screen({ kind }: { kind: ScreenKind }) {
           existing master migration is complete.
         </div>
       ) : null}
-      {kind === "tasks" && table.summary ? (
-        <div className="metric-strip">
-          {["open", "pending", "wip", "closed"].map((key) => {
-            const value = table.summary?.[key];
-            const tuple = Array.isArray(value) ? value : [];
-            return (
-              <div
-                className={`metric metric-${key === "closed" ? "success" : "warning"}`}
-                key={key}
-              >
-                <span>{key === "wip" ? "Under review" : label(key)}</span>
-                <strong>{Number(tuple[0]) && key !== "closed" ? <button type="button" className="amount-link" onClick={() => drill.open({ kind: "panel", panel: "tasks", query: {}, crumb: "Store tasks" })}>{display(tuple[0])}</button> : display(tuple[0])}</strong>
-                <small>{money(tuple[1])}</small>
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
+      {kind === "tasks" && table.summary ? <TaskDashboard summary={table.summary as Record<string, unknown>} /> : null}
       <div className="table-toolbar">
         <div className="search-field">
           <Search size={16} />

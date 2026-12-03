@@ -102,13 +102,6 @@ export function FloatPage() {
   return (
     <div>
       <div className="section-heading">
-        <div>
-          <h2>Float register</h2>
-          <p>
-            Float is the opening cash balance less the cash deposited that day — what the store held back instead of banking. It is not the closing
-            balance.
-          </p>
-        </div>
         <div className="toolbar-actions">
           <Button variant="secondary" onClick={() => download(`/float/export?${params(filter, { view })}`).catch((e) => toast.error(String(e.message ?? e)))}>
             <Download size={15} />
