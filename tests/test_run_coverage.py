@@ -102,6 +102,21 @@ def test_only_months_after_the_run_are_reported_and_stray_earlier_rows_are_ignor
     assert rc.month_statuses(dates, date(2026, 4, 1), date(2026, 9, 30)) == []
 
 
+def test_a_month_holding_only_petty_cash_is_not_an_incomplete_month():
+    # The ERP returns every petty-cash voucher it holds, so 01/12 appears the day after a run to 30/11. Petty cash alone is not a
+    # month "arriving" - saying "December is incomplete: petty cash is here" on every page is noise (2026-12-03).
+    dates = _oct(ptc=_days(date(2026, 4, 1), date(2026, 12, 1)))
+    assert rc.month_statuses(dates, date(2026, 4, 1), date(2026, 11, 30)) == []
+    msg = rc.period_message(10, date(2026, 4, 1), date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 1), statuses=[])
+    assert msg == "Run #10 covers 01/04 to 30/11. December is not reconciled - no source files for it have arrived."
+
+
+def test_petty_cash_plus_any_other_source_still_makes_the_month_incomplete():
+    dates = _oct(ptc=_days(date(2026, 12, 1), date(2026, 12, 2)), paytm_settlement={date(2026, 12, 1)})
+    (st,) = rc.month_statuses(dates, date(2026, 4, 1), date(2026, 11, 30))
+    assert st.month == date(2026, 12, 1) and not st.ready and "ptc" in st.present and "paytm_settlement" in st.present
+
+
 def test_a_month_nothing_has_arrived_for_is_said_without_inviting_a_run():
     msg = rc.period_message(15, date(2026, 4, 1), date(2026, 9, 30), date(2026, 10, 1), date(2026, 10, 5), statuses=[])
     assert msg == ("Run #15 covers 01/04 to 30/09. October is not reconciled - no source files for it have arrived.")

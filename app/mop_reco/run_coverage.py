@@ -148,6 +148,8 @@ REQUIRED_SOURCES = ("pos_bill_wise", "paytm_settlement", "axis_edc", "axis_cms",
 OPTIONAL_SOURCES = ("bajaj",)
 SOURCE_LABEL.update({"axis_cms": "CMS", "ptc": "petty cash"})
 CHECK_ORDER = ("pos_bill_wise", "paytm_settlement", "axis_edc", "bajaj", "axis_cms", "ptc")
+# A month in which ONLY these sources hold data is not reported as "incomplete" (see month_statuses).
+PETTY_CASH_ONLY = {"ptc"}
 
 # What goes wrong if a month is run with a source missing - said in the message, so it is a reason, not a rule.
 CONSEQUENCE = {
@@ -207,6 +209,11 @@ def month_statuses(dates_by_source: dict, first: date, last: date) -> list:
                 outside.setdefault(date(d.year, d.month, 1), {}).setdefault(source, set()).add(d)
     result = []
     for month in sorted(outside):
+        # Petty cash alone is not a month arriving: the ERP hands over every voucher it holds, so the day after a run's last
+        # date there is always petty cash (2026-12-03). Such a month is left to period_message ("no source files for it have
+        # arrived"); the moment any other source holds a date in it, it is reported as incomplete again.
+        if set(outside[month]) <= PETTY_CASH_ONLY:
+            continue
         st = MonthStatus(month)
         for source in CHECK_ORDER:
             if outside[month].get(source):
