@@ -27,6 +27,7 @@ from sqlalchemy import func
 
 from mop_reco import manual_match as mm
 from mop_reco import gateway_agg
+from mop_reco import gateway_frame as gateway_frame_module
 from mop_reco import mop_matrix
 from mop_reco import store_scope
 from mop_reco import store_sheet_source as source
@@ -284,15 +285,27 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period):
             raise HTTPException(409, "That store is outside the store filter you have chosen.")
         key = ("tx", run.id, lo, hi, target_store, mode, _fingerprint("paytm_settlement", _dates(lo, hi)), _fingerprint("axis_edc", _dates(lo, hi)), _fingerprint("bajaj", _dates(lo, hi)))
 
+        empty = pd.DataFrame(columns=["store", "channel", "mode", "gateway", "transactions", "gross", "mdr", "gst", "net"])
+
         def build():
+            """(rows to show, total, summary). With the run's stored totals the total and the summary come from them and only that store's newest
+            rows are read from the warehouse; an older run (or a period the totals do not cover) keeps the old whole-period read."""
+            stored = gateway_agg.small_frame(s, run.id, lo, hi, target_store)
+            if stored is not None:
+                small = _steady(stored[0])
+                small = small if mode == "digital" else small[small["mode"] == mode]
+                total = int(small["transactions"].sum()) if len(small) else 0
+                table = table_from_small(small if len(small) else empty, mode)
+                shown = gateway_frame_module.transactions_page(s, run.id, lo, hi, target_store, mode, MAX_TXN_ROWS) if total else None
+                return shown, total, summary_of(table)
             frame, notes = gateway_frame(s, run.id, lo, hi, True)
             frame = _mode_filter(frame[frame["store"] == target_store], mode).sort_values(["business_date", "gateway", "txn_id"], ascending=[False, True, True])
-            return frame, notes
-        frame, _ = _cache.get(key, build)
-        total = len(frame)
-        shown = frame.head(MAX_TXN_ROWS)
-        return clean({"store": target_store, "mode": mode, "total": total, "truncated": total > MAX_TXN_ROWS,
-                      "summary": summary_of(table_from_small(frame.assign(transactions=1).groupby(["store", "channel", "mode", "gateway"], as_index=False)
-                                                             .agg(transactions=("transactions", "sum"), gross=("gross", "sum"), mdr=("mdr", "sum"), gst=("gst", "sum"), net=("net", "sum")), mode))
-                      if total else summary_of(table_from_small(pd.DataFrame(columns=["store", "channel", "mode", "gateway", "transactions", "gross", "mdr", "gst", "net"]), mode)),
-                      "rows": shown[["business_date", "gateway", "channel", "txn_id", "gross", "mdr", "gst", "net"]].to_dict("records")})
+            total = len(frame)
+            if not total:
+                return frame.head(MAX_TXN_ROWS), total, summary_of(table_from_small(empty, mode))
+            grouped = _steady(frame.assign(transactions=1).groupby(["store", "channel", "mode", "gateway"], as_index=False)
+                              .agg(transactions=("transactions", "sum"), gross=("gross", "sum"), mdr=("mdr", "sum"), gst=("gst", "sum"), net=("net", "sum")))
+            return frame.head(MAX_TXN_ROWS), total, summary_of(table_from_small(grouped, mode))
+        shown, total, summary = _cache.get(key, build)
+        rows = shown[["business_date", "gateway", "channel", "txn_id", "gross", "mdr", "gst", "net"]].to_dict("records") if shown is not None and len(shown) else []
+        return clean({"store": target_store, "mode": mode, "total": total, "truncated": total > MAX_TXN_ROWS, "summary": summary, "rows": rows})

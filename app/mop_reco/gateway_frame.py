@@ -9,6 +9,9 @@ from __future__ import annotations
 from datetime import date
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
 from . import mop_matrix
 from . import store_sheet_source as source
@@ -37,6 +40,22 @@ def _store(series) -> pd.Series:
     return series.fillna("").astype(str).str.strip().replace("", UNMAPPED)
 
 
+def _store_mask(table: "pa.Table", store: str):
+    """Arrow twin of `_store(...) == store`: a null, blank or whitespace-only store is the label UNMAPPED, any other store is its whitespace-stripped value."""
+    stripped = pc.utf8_trim_whitespace(pc.fill_null(pc.cast(table["store"], pa.string()), ""))
+    if store == UNMAPPED:
+        return pc.or_(pc.equal(stripped, ""), pc.equal(stripped, UNMAPPED))
+    return pc.equal(stripped, store)
+
+
+def _read_store(path, columns, store: str) -> pd.DataFrame:
+    """One warehouse partition narrowed to a store BEFORE it becomes a pandas frame (a partition holds every store; converting it whole is what made
+    the per-store transaction list take seconds)."""
+    cols = list(columns) if "store" in columns else list(columns) + ["store"]
+    table = pq.read_table(path, columns=cols)
+    return table.filter(_store_mask(table, store)).select(list(columns)).to_pandas()
+
+
 
 # ---------------------------------------------------------------------------------------------------------------------- gateway rows
 def _bajaj_modes(session, run_id: int, ids=None) -> dict:
@@ -55,7 +74,8 @@ def gateway_frame(session, run_id: int, lo: date, hi: date, with_ids: bool, stor
     """Every settled gateway transaction of the period as ONE frame: gateway, channel, mode, store, business_date, gross, mdr, gst, net (+ txn_id).
     Returns (frame, notes).
 
-    `store` (Task 4a): when given, the returned frame is narrowed to that store (the parquet pushdown is Task 4b).
+    `store` (Task 4a / 4b): when given, only that store's rows are read from each partition (an arrow filter before the pandas conversion) and the final
+    frame is narrowed again as a safety net. The NOTES of a store-scoped call then describe that store's rows only; without a store they describe the period.
     `include_other`: keep the Paytm rows whose payment mode is neither UPI nor card (channel "Paytm other", mode "other") in the frame; the
     default drops them, as every existing caller expects. The notes are the same either way."""
     dates = _dates(lo, hi)
@@ -65,7 +85,9 @@ def gateway_frame(session, run_id: int, lo: date, hi: date, with_ids: bool, stor
         files = _files(name, dates)
         if not files:
             return pd.DataFrame(columns=columns)
-        return pd.concat([pd.read_parquet(p, columns=columns) for p in files], ignore_index=True)
+        if store is None:
+            return pd.concat([pd.read_parquet(p, columns=columns) for p in files], ignore_index=True)
+        return pd.concat([_read_store(p, columns, store) for p in files], ignore_index=True)
 
     pcols = ["business_date", "store", "status", "transaction_type", "payment_mode", "amount", "commission", "gst", "settled_amount"]
     if with_ids:
@@ -117,3 +139,31 @@ def gateway_frame(session, run_id: int, lo: date, hi: date, with_ids: bool, stor
     if store is not None:
         frame = frame[frame["store"] == store].reset_index(drop=True)
     return frame, notes
+
+
+def _mode_filter(frame: pd.DataFrame, mode: str) -> pd.DataFrame:
+    if mode == "digital":
+        return frame
+    return frame[frame["mode"] == mode]
+
+
+def transactions_page(session, run_id: int, lo: date, hi: date, store: str, mode: str, limit: int) -> pd.DataFrame:
+    """The first `limit` transactions of one store and mode in [lo, hi], newest first: business_date descending, then gateway and transaction id ascending
+    (the order of the V2 "MDR transactions" list). Dates are read one at a time from the newest and the walk stops as soon as `limit` rows are in hand,
+    always finishing the date it is on, so the cut never splits a date's rows out of order."""
+    wanted = _dates(lo, hi)
+    days = sorted({p.stem for name in ("paytm_settlement", "axis_edc", "bajaj") for p in _files(name, wanted)}, reverse=True)
+    kept, have = [], 0
+    for day in days:
+        d = date.fromisoformat(day)
+        frame, _ = gateway_frame(session, run_id, d, d, True, store=store)
+        frame = _mode_filter(frame, mode)
+        if frame.empty:
+            continue
+        kept.append(frame.sort_values(["gateway", "txn_id"], ascending=True))
+        have += len(frame)
+        if have >= limit:
+            break
+    if not kept:
+        return pd.DataFrame(columns=["gateway", "channel", "mode", "store", "business_date", "gross", "mdr", "gst", "net", "txn_id"])
+    return pd.concat(kept, ignore_index=True).head(limit)

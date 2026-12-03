@@ -193,3 +193,166 @@ def test_gateway_frame_include_other_keeps_the_other_rows_and_the_default_does_n
         assert_frame_equal(kept[kept['mode'] != 'other'].reset_index(drop=True), plain)
         only_a, _ = gateway_frame(s, 1, *FULL, False, store='DEMO-A')
         assert set(only_a['store']) == {'DEMO-A'} and len(only_a) == int((plain['store'] == 'DEMO-A').sum())
+
+
+# ---------------------------------------------------------------------------------------------------------------------- Task 4b: one store, newest first
+import api_v2_drill  # noqa: E402
+from mop_reco import gateway_frame as gf  # noqa: E402
+
+PADDED_DATE = '2026-01-15'
+
+
+@pytest.fixture
+def padded(world):
+    """The world plus one more day whose stores are padded with whitespace, blank or whitespace-only: the arrow filter must label them exactly as `_store` does."""
+    c, f, h = world
+    wh = source.WAREHOUSE
+    pd.DataFrame({'transaction_id': [f'PP{i}' for i in range(6)], 'business_date': PADDED_DATE,
+                  'store': [' DEMO-A ', 'DEMO-A', '   ', '\t', None, 'DEMO-B  '], 'status': 'SUCCESS', 'transaction_type': 'ACQUIRING',
+                  'payment_mode': ['UPI', 'DEBIT_CARD', 'UPI', 'CREDIT_CARD', 'UPI', 'UPI'], 'amount': [10.5, 20.25, 30.75, 40.5, 50.25, 60.125],
+                  'commission': [0.1, 0.2, 0.3, 0.4, 0.5, 0.6], 'gst': [0.01, 0.02, 0.03, 0.04, 0.05, 0.06], 'settled_amount': [10.39, 20.03, 30.42, 40.06, 49.7, 59.5]}
+                 ).to_parquet(wh / 'paytm_settlement' / f'{PADDED_DATE}.parquet')
+    pd.DataFrame({'RRN': ['AP1', 'AP2'], 'business_date': PADDED_DATE, 'store': ['  ', ' DEMO-B'], 'GROSS_AMT': [5.5, 6.5], 'MDR': [0.05, 0.06], 'GST': [0.01, 0.01],
+                  'NET_AMT': [5.4, 6.4]}).to_parquet(wh / 'axis_edc' / f'{PADDED_DATE}.parquet')
+    return c, f, h
+
+
+def _same(a, b, msg):
+    if len(a) == 0 or len(b) == 0:
+        assert len(a) == len(b) == 0, msg
+        return
+    assert_frame_equal(a.reset_index(drop=True), b.reset_index(drop=True), obj=msg)
+
+
+def test_arrow_store_filter_gives_the_same_frame_as_the_post_filter(padded):
+    c, f, h = padded
+    with f() as s:
+        for with_ids in (True, False):
+            for include_other in (False, True):
+                full, _ = gateway_frame(s, 1, *FULL, with_ids, include_other=include_other)
+                stores = set(full['store']) | {'NO-SUCH-STORE'}
+                assert {'DEMO-A', 'DEMO-B', gf.UNMAPPED} <= stores
+                for st in stores:
+                    narrowed, notes = gateway_frame(s, 1, *FULL, with_ids, store=st, include_other=include_other)
+                    _same(narrowed, full[full['store'] == st], f'{st} ids={with_ids} other={include_other}')
+        # the notes of a store-scoped call describe that store's own rows; without a store they are the whole period's, as before
+        _, notes_a = gateway_frame(s, 1, *FULL, False, store='DEMO-A')
+        everything, _ = gateway_frame(s, 1, *FULL, False, include_other=True)
+        n_other = int(((everything['store'] == 'DEMO-A') & (everything['mode'] == 'other')).sum())
+        assert any(f'{n_other:,} Paytm transaction(s)' in n for n in notes_a) == (n_other > 0)
+        _, whole_notes = gateway_frame(s, 1, *FULL, False)
+        _, none_notes = gateway_frame(s, 1, *FULL, False, store=None)
+        assert none_notes == whole_notes
+
+
+def test_arrow_store_filter_reads_only_that_stores_rows(padded, monkeypatch):
+    """The filter must happen before pandas builds its frames (that is the whole point): no frame handed to concat may hold another store's rows."""
+    c, f, h = padded
+    seen = []
+    real = pd.concat
+
+    def spy(objs, *a, **k):
+        objs = list(objs)
+        seen.extend(len(o) for o in objs)
+        return real(objs, *a, **k)
+    monkeypatch.setattr(pd, 'concat', spy)
+    with f() as s:
+        gateway_frame(s, 1, *FULL, True, store='DEMO-B')
+    assert seen and max(seen) <= 7         # the post-filter read concatenates all 7 dates of 6-8 Paytm rows (36+ rows); the arrow filter keeps DEMO-B's few rows only
+
+
+def test_transactions_page_equals_the_head_of_the_full_sort(padded):
+    c, f, h = padded
+    with f() as s:
+        for store in ('DEMO-A', 'DEMO-B', gf.UNMAPPED):
+            for mode in ('digital', 'upi', 'card'):
+                full, _ = gateway_frame(s, 1, *FULL, True)
+                full = gf._mode_filter(full[full['store'] == store], mode).sort_values(['business_date', 'gateway', 'txn_id'], ascending=[False, True, True])
+                n = len(full)
+                assert n > 4
+                per_day = full.groupby('business_date', sort=False).size().tolist()
+                cut_mid = per_day[0] + 1                           # lands inside the second date: that date must be complete before the cut
+                for limit in (1, 3, cut_mid, n - 1, n, n + 50):
+                    page = gf.transactions_page(s, 1, FULL[0], FULL[1], store, mode, limit)
+                    _same(page, full.head(limit), f'{store} {mode} {limit}')
+        # the period is honoured: January only
+        full, _ = gateway_frame(s, 1, *JANUARY, True)
+        want = full[full['store'] == 'DEMO-A'].sort_values(['business_date', 'gateway', 'txn_id'], ascending=[False, True, True])
+        _same(gf.transactions_page(s, 1, JANUARY[0], JANUARY[1], 'DEMO-A', 'digital', 10_000), want, 'january')
+        assert gf.transactions_page(s, 1, date(2025, 1, 1), date(2025, 1, 5), 'DEMO-A', 'digital', 10).empty
+
+
+def test_transactions_page_stops_reading_once_it_has_the_limit(padded, monkeypatch):
+    c, f, h = padded
+    calls = []
+    real = gf.gateway_frame
+
+    def spy(session, run_id, lo, hi, with_ids, store=None, include_other=False):
+        calls.append((lo, hi))
+        return real(session, run_id, lo, hi, with_ids, store=store, include_other=include_other)
+    monkeypatch.setattr(gf, 'gateway_frame', spy)
+    with f() as s:
+        gf.transactions_page(s, 1, FULL[0], FULL[1], 'DEMO-A', 'digital', 3)
+    assert calls and all(lo == hi for lo, hi in calls) and len(calls) < 7          # single days, newest first, and it did not walk all 7 dates
+    assert calls[0] == (date(2026, 2, 2), date(2026, 2, 2))
+
+
+ROUTE_QUERIES = [f'mode={m}&target_store={t}&date_from=2026-01-01&date_to=2026-02-02' for m in ('digital', 'card', 'upi') for t in ('DEMO-A', 'DEMO-B')]
+
+
+def _read_route(c, queries):
+    c.app.state.response_cache.clear()
+    api_v2_drill._cache.items.clear()
+    out = []
+    for q in queries:
+        r = c.get(f'/api/mop/drill/mdr/transactions?{q}')
+        assert r.status_code == 200, (q, r.text)
+        out.append(r.content)
+    return out
+
+
+def test_the_route_gives_the_same_json_with_and_without_stored_totals(padded, monkeypatch):
+    c, f, h = padded
+    with f() as s:
+        assert s.query(GatewayDayAgg).count() == 0
+    before = _read_route(c, ROUTE_QUERIES)                                           # the old path: the whole period's frame
+    with f() as s:
+        gateway_agg.persist(s, 1, *FULL)
+    calls = []
+    real = gf.gateway_frame
+
+    def spy(session, run_id, lo, hi, with_ids, store=None, include_other=False):
+        calls.append((lo, hi, with_ids, store))
+        return real(session, run_id, lo, hi, with_ids, store=store, include_other=include_other)
+    monkeypatch.setattr(gf, 'gateway_frame', spy)
+    monkeypatch.setattr(api_v2_drill, 'gateway_frame', spy)
+    after = _read_route(c, ROUTE_QUERIES)
+    for q, b, a in zip(ROUTE_QUERIES, before, after):
+        assert a == b, q
+    assert any(b'"rows":[{' in b for b in before)
+    assert calls and all(lo == hi and with_ids and st is not None for lo, hi, with_ids, st in calls)      # never the whole period, never every store
+
+
+def test_a_period_outside_the_stored_range_still_gives_the_old_answer(padded):
+    c, f, h = padded
+    _write_outside_partition(source.WAREHOUSE, '2026-03-05')
+    wide = ['mode=digital&target_store=DEMO-A&date_from=2026-01-01&date_to=2026-03-31', 'mode=upi&target_store=DEMO-B&date_from=2026-01-01&date_to=2026-03-31']
+    old = _read_route(c, wide)
+    assert b'PX1' in old[0]
+    with f() as s:
+        gateway_agg.persist(s, 1, *FULL)
+    assert _read_route(c, wide) == old
+
+
+def test_max_txn_rows_truncation_and_flag_are_preserved(padded, monkeypatch):
+    c, f, h = padded
+    monkeypatch.setattr(api_v2_drill, 'MAX_TXN_ROWS', 7)
+    q = ['mode=digital&target_store=DEMO-A&date_from=2026-01-01&date_to=2026-02-02', 'mode=card&target_store=DEMO-B&date_from=2026-01-01&date_to=2026-02-02']
+    old = _read_route(c, q)
+    import json
+    body = json.loads(old[0])
+    assert body['truncated'] is True and len(body['rows']) == 7 and body['total'] > 7
+    assert json.loads(old[1])['truncated'] is False
+    with f() as s:
+        gateway_agg.persist(s, 1, *FULL)
+    assert _read_route(c, q) == old
