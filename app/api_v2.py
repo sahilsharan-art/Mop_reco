@@ -26,6 +26,7 @@ import time
 
 from mop_reco import auth, queries as q, exceptions, store_tasks as tasks, masters_db as masters, uploads, upload_tools
 from mop_reco import store_sheet_source as source, float_tracker as floats, run_coverage as rc, manual_match as mm
+from api_v2_timing import install_timing
 import api_v2_notices as notices
 from mop_reco import store_sheet as store_sheet_mod
 from mop_reco import store_scope
@@ -142,6 +143,8 @@ def create_app(session_factory=None, config=None, origin=None):
         response.headers['Cache-Control'] = 'no-store'
         response.headers['X-Content-Type-Options'] = 'nosniff'
         return response
+
+    install_timing(app, Path(cfg().base_dir) / 'logs' / 'v2_timing.log')
 
     def safe_json(detail, status_code):
         return JSONResponse({'detail': detail}, status_code=status_code,
