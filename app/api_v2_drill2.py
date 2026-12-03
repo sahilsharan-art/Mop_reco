@@ -30,6 +30,7 @@ from mop_reco import refunds as rf
 from mop_reco import store_scope
 from mop_reco import store_sheet_source as source
 from mop_reco import store_tasks as tasks
+from api_v2_cache import cached_read
 from api_v2_drill import _cache
 from mop_reco.db import CmsSlip, Exception_, ManualMatch, R1BillLine, StoreDayAgg, TransactionRefund
 
@@ -67,7 +68,7 @@ def _sum(rows, key) -> float:
 
 
 # ---------------------------------------------------------------------------------------------------------------------- the registry
-def register(app, *, db, signed_in, cfg, clean, prefix, period):
+def register(app, *, db, signed_in, cfg, clean, prefix, period, response_cache, data_version):
     registry = {}
 
     def reg(name):
@@ -80,12 +81,15 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period):
     def drill_panel(name: str, request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
         if name not in registry:
             raise HTTPException(404, "That breakdown does not exist.")
-        run, lo, hi, st = p
-        query = dict(request.query_params)
-        # a panel may name its own period (one store-day); the page's own store filter still bounds it
-        if query.get("date_from") and query.get("date_to"):
-            lo, hi = date.fromisoformat(query["date_from"]), date.fromisoformat(query["date_to"])
-        return clean(registry[name](s, run, lo, hi, st, query, cfg()))
+
+        def compute():
+            run, lo, hi, st = p
+            query = dict(request.query_params)
+            # a panel may name its own period (one store-day); the page's own store filter still bounds it
+            if query.get("date_from") and query.get("date_to"):
+                lo, hi = date.fromisoformat(query["date_from"]), date.fromisoformat(query["date_to"])
+            return clean(registry[name](s, run, lo, hi, st, query, cfg()))
+        return cached_read(response_cache, data_version, request, s, "drill/p/{name}", compute, name=name)
 
     def own_store(st, store):
         if store and not store_scope.contains(st, store):

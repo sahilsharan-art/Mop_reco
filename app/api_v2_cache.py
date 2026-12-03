@@ -1,0 +1,138 @@
+"""A version-keyed, single-flight, in-process response cache for the V2 read routes (2026-12-03, page-speed plan task 3).
+
+ASSUMPTION - ONE WORKER. The cache lives in the memory of the one uvicorn worker the V2 API runs as (deploy/README_DEPLOY.md). Two
+workers would each hold their own copy and a write handled by one would not invalidate the other; do not raise the worker count
+without replacing this with a shared store.
+
+How a stale figure is prevented:
+  * `DataVersion.current(session)` is a short digest of: the latest COMPLETED run id, an in-process write `epoch`, the manual-match
+    state (the same tuple the sheet cache is keyed on) and the refund (count, max id). An entry is served only when the version it was
+    stored under equals the caller's current version, and only while younger than the TTL.
+  * `DataVersion.bump()` raises the epoch. `create_app` calls it after EVERY successful write that goes through this API (any non-GET
+    request that returns < 400 and is not a sign-in / sign-out): remarks, store replies, master edits, uploads, matches, refunds, runs.
+  * A change made OUTSIDE this API - a script, the Streamlit dashboard, a run in another process - does not bump the epoch. A new completed
+    run is still seen at once (its id is in the version); anything else is bounded by the TTL (120 s default).
+
+The key of a cached read is `cache_key(...)`: route, today's date (the task Age / Overdue columns change at midnight, rule 8: no hardcoded
+date), the full sorted query string (run, dates, store, region, cluster, status, sort, paging, search) and any path parameter.
+
+Single flight: concurrent callers with the same key and version wait for the one computing and receive its result. If the computing
+caller RAISES, the exception goes to that caller only, nothing is stored, and the waiting callers retry. An error is never cached.
+
+The payload is cached by reference, already `clean()`ed; a hit returns the very object a miss returned, so a hit and a miss serialise
+to the same bytes. Callers must not mutate it."""
+from __future__ import annotations
+
+import hashlib
+import threading
+import time
+from collections import OrderedDict
+from datetime import date
+from typing import Any, Callable
+
+from sqlalchemy import func
+
+from mop_reco.db import Run, TransactionRefund
+
+
+def _today() -> str:
+    """Today's date as ISO text. One place, so a test can move the clock without touching `datetime`."""
+    return date.today().isoformat()
+
+
+def latest_run_id(session) -> int | None:
+    """The newest COMPLETED run, or None when there is none."""
+    value = session.query(func.max(Run.id)).filter(Run.status == "completed").scalar()
+    return int(value) if value is not None else None
+
+
+class DataVersion:
+    """What the cached answers depend on. `match_state_fn(session)` is the manual-match state tuple already used by the sheet cache."""
+
+    def __init__(self, match_state_fn: Callable[[Any], Any]):
+        self._match_state = match_state_fn
+        self._lock = threading.Lock()
+        self.epoch = 0
+
+    def bump(self) -> None:
+        with self._lock:
+            self.epoch += 1
+
+    def current(self, session) -> str:
+        with self._lock:
+            epoch = self.epoch
+        refunds = session.query(func.count(TransactionRefund.id), func.max(TransactionRefund.id)).one()
+        parts = (latest_run_id(session) or 0, epoch, self._match_state(session), (int(refunds[0] or 0), int(refunds[1] or 0)))
+        return hashlib.sha1(repr(parts).encode("utf-8")).hexdigest()[:16]
+
+
+class _Flight:
+    __slots__ = ("event", "value", "failed")
+
+    def __init__(self):
+        self.event = threading.Event()
+        self.value = None
+        self.failed = False
+
+
+class ResponseCache:
+    def __init__(self, ttl_seconds: float = 120, max_items: int = 200, clock: Callable[[], float] = time.monotonic):
+        self.ttl = ttl_seconds
+        self.max_items = max_items
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: OrderedDict = OrderedDict()          # key -> (version, stored_at, value)
+        self._flights: dict = {}                            # (key, version) -> _Flight
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+    def get_or_compute(self, key: tuple, version: str, compute: Callable[[], Any]) -> Any:
+        flight_key = (key, version)
+        while True:
+            with self._lock:
+                entry = self._entries.get(key)
+                if entry is not None:
+                    if entry[0] == version and self._clock() - entry[1] < self.ttl:
+                        return entry[2]
+                    del self._entries[key]                  # another version, or too old: dropped
+                flight = self._flights.get(flight_key)
+                leader = flight is None
+                if leader:
+                    flight = self._flights[flight_key] = _Flight()
+            if leader:
+                try:
+                    value = compute()
+                except BaseException:
+                    with self._lock:
+                        self._flights.pop(flight_key, None)
+                    flight.failed = True
+                    flight.event.set()
+                    raise
+                with self._lock:
+                    self._entries[key] = (version, self._clock(), value)
+                    self._entries.move_to_end(key)
+                    while len(self._entries) > self.max_items:
+                        self._entries.popitem(last=False)
+                    self._flights.pop(flight_key, None)
+                flight.value = value
+                flight.event.set()
+                return value
+            flight.event.wait()
+            if not flight.failed:
+                return flight.value
+            # the one computing failed: nothing was stored; go round again and compute (or wait for whoever now does)
+
+
+def cache_key(request, route_name: str, **path_params) -> tuple:
+    return (route_name, _today(), tuple(sorted(request.query_params.multi_items())), tuple(sorted((k, str(v)) for k, v in path_params.items())))
+
+
+def cached_read(cache: ResponseCache, versioner: DataVersion, request, session, route_name: str, compute: Callable[[], Any], **path_params):
+    """Serve a read route from the cache. `compute` is the route's own body, unchanged; an exception it raises is never stored."""
+    return cache.get_or_compute(cache_key(request, route_name, **path_params), versioner.current(session), compute)

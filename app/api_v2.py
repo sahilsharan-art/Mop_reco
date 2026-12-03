@@ -27,6 +27,7 @@ import time
 from mop_reco import auth, queries as q, exceptions, store_tasks as tasks, masters_db as masters, uploads, upload_tools
 from mop_reco import store_sheet_source as source, float_tracker as floats, run_coverage as rc, manual_match as mm
 from api_v2_timing import install_timing
+from api_v2_cache import DataVersion, ResponseCache, cached_read, latest_run_id
 import api_v2_notices as notices
 from mop_reco import store_sheet as store_sheet_mod
 from mop_reco import store_scope
@@ -248,6 +249,24 @@ def create_app(session_factory=None, config=None, origin=None):
 
     notice_cache = {}
 
+    # CLAUDE.md 6.49: one version, one single-flight cache (api_v2_cache). Every successful write through this API raises the epoch.
+    data_version = DataVersion(match_state)
+    response_cache = ResponseCache()
+    app.state.data_version = data_version
+    app.state.response_cache = response_cache
+
+    @app.middleware('http')
+    async def bump_version_on_write(request, call_next):
+        response = await call_next(request)
+        if (request.method not in ('GET', 'HEAD', 'OPTIONS') and response.status_code < 400
+                and not request.url.path.startswith(PREFIX + '/auth/')):      # a sign-in or sign-out changes no figure
+            data_version.bump()
+        return response
+
+    @app.get(PREFIX + '/data-version')
+    def data_version_route(u=Depends(signed_in), s=Depends(db)):
+        return {'run_id': latest_run_id(s), 'version': data_version.current(s)}
+
     @app.get(PREFIX + '/health')
     def health():
         return {'status': 'ok', 'version': '2.0'}
@@ -310,7 +329,10 @@ def create_app(session_factory=None, config=None, origin=None):
                              'month_specific': x.month_specific, 'note': x.note} for x in upload_tools.uploadable_specs(s, cfg())]}
 
     @app.get(PREFIX + '/summary')
-    def summary(p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def summary(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        return cached_read(response_cache, data_version, request, s, 'summary', lambda: _summary(s, p))
+
+    def _summary(s, p):
         require_aggregates(s, p)
         run, lo, hi, st = p
         return clean({'matrix': source.mop_particulars_matrix(s, run.id, lo, hi, st),
@@ -360,9 +382,11 @@ def create_app(session_factory=None, config=None, origin=None):
         return frame.copy()
 
     @app.get(PREFIX + '/cash')
-    def cash(p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
-        frame = sheet(s, p)
-        return {'rows': clean(frame.iloc[offset:offset+limit]), 'total': len(frame), 'summary': clean(source.store_cash_summary(s, p[0].id, p[1], p[2], p[3]))}
+    def cash(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
+        def compute():
+            frame = sheet(s, p)
+            return {'rows': clean(frame.iloc[offset:offset+limit]), 'total': len(frame), 'summary': clean(source.store_cash_summary(s, p[0].id, p[1], p[2], p[3]))}
+        return cached_read(response_cache, data_version, request, s, 'cash', compute)
 
     def float_frame(s, p):
         grid = floats.build_float_grid(sheet(s, p), cfg().raw)
@@ -376,14 +400,16 @@ def create_app(session_factory=None, config=None, origin=None):
         return {'ok': True}
 
     @app.get(PREFIX + '/tasks')
-    def task_rows(p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+    def task_rows(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
                   search: str = '', status: str = '', sort: str = 'Overdue first, oldest due'):
-        # default = the live tasks (open, replied, under review); 'all' shows closed ones too, as the Streamlit page did
-        wanted = None if status == 'all' else ([status] if status else [tasks.OPEN, tasks.REPLIED, tasks.UNDER_REVIEW])
-        filters = {'date_from': p[1], 'date_to': p[2], 'store': p[3], 'search': search or None, 'statuses': wanted}
-        frame = tasks.tasks_page(s, date.today(), sort, limit, offset, **filters)
-        total = tasks._filtered(s, **filters).count()
-        return {'rows': clean(frame), 'total': total, 'summary': clean(tasks.tiles(s, date.today(), **filters))}
+        def compute():
+            # default = the live tasks (open, replied, under review); 'all' shows closed ones too, as the Streamlit page did
+            wanted = None if status == 'all' else ([status] if status else [tasks.OPEN, tasks.REPLIED, tasks.UNDER_REVIEW])
+            filters = {'date_from': p[1], 'date_to': p[2], 'store': p[3], 'search': search or None, 'statuses': wanted}
+            frame = tasks.tasks_page(s, date.today(), sort, limit, offset, **filters)
+            total = tasks._filtered(s, **filters).count()
+            return {'rows': clean(frame), 'total': total, 'summary': clean(tasks.tiles(s, date.today(), **filters))}
+        return cached_read(response_cache, data_version, request, s, 'tasks', compute)
 
     @app.get(PREFIX + '/tasks/{task_id}/history')
     def task_history(task_id: int, u=Depends(signed_in), s=Depends(db)):
@@ -414,8 +440,12 @@ def create_app(session_factory=None, config=None, origin=None):
         return [r[0] for r in s.query(Exception_.type).distinct().all()]
 
     @app.get(PREFIX + '/exceptions')
-    def exception_rows(p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+    def exception_rows(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
                        status: str = '', sort: str = q.DEFAULT_EXCEPTION_SORT):
+        return cached_read(response_cache, data_version, request, s, 'exceptions',
+                           lambda: _exception_rows(s, p, offset, limit, status, sort))
+
+    def _exception_rows(s, p, offset, limit, status, sort):
         # default = the work queue (open + under investigation); 'all' also lists closed and auto-resolved (the audit record)
         statuses = ('open', 'under_investigation', 'closed', 'auto_resolved') if status == 'all' else ((status,) if status else ('open', 'under_investigation'))
         frame, total, value = q.exception_page(s, p[1], p[2], p[3], exception_types(s),
@@ -548,9 +578,11 @@ def create_app(session_factory=None, config=None, origin=None):
     import api_v2_drill
     api_v2_drill.register(app, db=db, signed_in=signed_in, cfg=cfg, clean=clean, prefix=PREFIX, period=period)
     import api_v2_drill2
-    api_v2_drill2.register(app, db=db, signed_in=signed_in, cfg=cfg, clean=clean, prefix=PREFIX, period=period)
+    api_v2_drill2.register(app, db=db, signed_in=signed_in, cfg=cfg, clean=clean, prefix=PREFIX, period=period,
+                           response_cache=response_cache, data_version=data_version)
     import api_v2_gaps
-    api_v2_gaps.register(app, db=db, signed_in=signed_in, cfg=cfg, factory=factory, clean=clean, prefix=PREFIX, period=period, sheet=sheet, match_state=match_state)
+    api_v2_gaps.register(app, db=db, signed_in=signed_in, cfg=cfg, factory=factory, clean=clean, prefix=PREFIX, period=period, sheet=sheet, match_state=match_state,
+                       response_cache=response_cache, data_version=data_version)
     return app
 
 app = create_app()

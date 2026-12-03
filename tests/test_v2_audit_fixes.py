@@ -111,7 +111,8 @@ def test_tasks_default_to_live_tasks_and_a_closed_task_takes_nothing_more(setup)
     with factory() as s:
         s.get(StoreTask, 1).status = 'closed'
         s.commit()
-    assert c.get('/api/mop/tasks').json()['total'] == 0                                          # not in the working list
+    c.app.state.data_version.bump()      # this edit bypasses the API (a script or the dashboard would): the read cache learns of it by its TTL or a bump
+    assert c.get('/api/mop/tasks').json()['total'] == 0                                         # not in the working list
     assert c.get('/api/mop/tasks?status=all').json()['total'] == 1                               # still reachable
     assert c.post('/api/mop/tasks/1', headers=h, json={'action': 'remark', 'text': 'late note'}).status_code == 409
 

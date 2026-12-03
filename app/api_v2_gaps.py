@@ -14,9 +14,10 @@ from io import BytesIO
 from typing import Literal
 
 import pandas as pd
-from fastapi import Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
+from api_v2_cache import cached_read
 from mop_reco import exception_pairing as ep
 from mop_reco import exception_tables as et
 from mop_reco import float_tracker as floats
@@ -66,7 +67,7 @@ def _xlsx(frame: pd.DataFrame) -> bytes:
     return out.getvalue()
 
 
-def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, match_state):
+def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, match_state, response_cache, data_version):
     lock = threading.Lock()
     float_cache: dict = {}
     pair_cache: dict = {}
@@ -143,8 +144,11 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
                             "through": str(longest["business_date"])} if int(longest["days_held_high"]) > 0 else None}
 
     @app.get(prefix + "/float")
-    def float_rows(p=Depends(period), u=Depends(signed_in), s=Depends(db), view: Literal["unremarked", "high", "weekend", "all"] = "unremarked",
+    def float_rows(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db), view: Literal["unremarked", "high", "weekend", "all"] = "unremarked",
                    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
+        return cached_read(response_cache, data_version, request, s, "float", lambda: _float_rows(s, p, view, offset, limit))
+
+    def _float_rows(s, p, view, offset, limit):
         full = float_full(s, p)
         if full.empty:
             return {"rows": [], "total": 0, "tiles": {}, "quality": {"negative_n": 0, "negative_value": 0.0, "defect_b_n": 0, "defect_b_value": 0.0}}
@@ -156,7 +160,10 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
                             "defect_b_n": int(dq_n), "defect_b_value": round(float(dq_v), 2)}}
 
     @app.get(prefix + "/float/data-quality")
-    def float_quality(p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def float_quality(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        return cached_read(response_cache, data_version, request, s, "float/data-quality", lambda: _float_quality(s, p))
+
+    def _float_quality(s, p):
         """Negative float (a deposit above the opening: catch-up or misdated) and credits exceeding deposits (Defect B). Neither is floored
         or hidden (rule 4); the pickup codes and slip numbers come from the CMS slips the run stored, never from a raw file."""
         run, lo, hi, st = p
@@ -214,7 +221,10 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
 
     # ------------------------------------------------------------------ SUMMARY TABLES
     @app.get(prefix + "/summary/tables")
-    def summary_tables(p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def summary_tables(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        return cached_read(response_cache, data_version, request, s, "summary/tables", lambda: _summary_tables(s, p))
+
+    def _summary_tables(s, p):
         """The two two-sided controls made visible - bills and transactions - from the ONE MatchOverview the old Summary and Exceptions tiles read."""
         run, lo, hi, st = p
         ov = q.match_overview(s, run.id, lo, hi, st)
@@ -231,7 +241,10 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
         return {"date_from": p[1], "date_to": p[2], "store": p[3]}
 
     @app.get(prefix + "/summary/task-types")
-    def summary_task_types(p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def summary_task_types(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        return cached_read(response_cache, data_version, request, s, "summary/task-types", lambda: _summary_task_types(s, p))
+
+    def _summary_task_types(s, p):
         filters = _task_filters(p)
         label_to_type = {label: kind for kind, label in tasks.TYPE_LABEL.items()}
         rows = []
@@ -246,7 +259,10 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
         return clean({"rows": rows})
 
     @app.get(prefix + "/summary/task-stores")
-    def summary_task_stores(p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def summary_task_stores(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        return cached_read(response_cache, data_version, request, s, "summary/task-stores", lambda: _summary_task_stores(s, p))
+
+    def _summary_task_stores(s, p):
         """One row per store: for each of the three task types, (open tickets, volume) - LIVE tasks only, the Store Task tab's store-wise summary."""
         frame = task_summary.summary_frame(s, date.today(), statuses=tasks.LIVE_STATUSES, **_task_filters(p))
         groups = [{"type": kind, "label": label} for kind, label in task_summary.GROUPS]
@@ -258,7 +274,11 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
         return clean({"groups": groups, "rows": rows, "total": total})
 
     @app.get(prefix + "/summary/task-types/{task_type}")
-    def summary_task_type_stores(task_type: str, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def summary_task_type_stores(task_type: str, request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        return cached_read(response_cache, data_version, request, s, "summary/task-types/{task_type}",
+                           lambda: _summary_task_type_stores(s, p, task_type), task_type=task_type)
+
+    def _summary_task_type_stores(s, p, task_type):
         if task_type not in tasks.TYPES:
             raise HTTPException(404, "Unknown task type.")
         frame = task_summary.type_frame(s, date.today(), task_type, **_task_filters(p))
@@ -267,7 +287,10 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
                       "total_tickets": sum(r["tickets"] for r in rows), "total_volume": round(sum(r["volume"] for r in rows), 2)})
 
     @app.get(prefix + "/summary/controls")
-    def summary_controls(p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def summary_controls(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        return cached_read(response_cache, data_version, request, s, "summary/controls", lambda: _summary_controls(s, p))
+
+    def _summary_controls(s, p):
         """The eight lettered controls stored by the run (never recomputed from a raw file) and the run's own data notes."""
         run = s.get(Run, p[0].id)
         static = source.load_static(run)
@@ -277,7 +300,10 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
                 "notes": [str(n) for n in static["notes"]], "unresolved_pickups": clean(static["unresolved_pickups"])}
 
     @app.get(prefix + "/summary/by-date")
-    def summary_by_date(p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def summary_by_date(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        return cached_read(response_cache, data_version, request, s, "summary/by-date", lambda: _summary_by_date(s, p))
+
+    def _summary_by_date(s, p):
         """One row per business date, all stores consolidated, plus TOTAL - columns A..N. Each date opens onto its stores (by-date/{day})."""
         frame = sheet(s, p)
         by_date = ss.summarise_by_date(frame)
@@ -285,15 +311,19 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
         return {"rows": clean(by_date), "date_check": clean(bad)}
 
     @app.get(prefix + "/summary/by-date/{day}")
-    def summary_day(day: date, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
-        frame = sheet(s, p)
-        return {"rows": clean(frame[frame["date"] == day.isoformat()].sort_values("store"))}
+    def summary_day(day: date, request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        def compute():
+            frame = sheet(s, p)
+            return {"rows": clean(frame[frame["date"] == day.isoformat()].sort_values("store"))}
+        return cached_read(response_cache, data_version, request, s, "summary/by-date/{day}", compute, day=day.isoformat())
 
     @app.get(prefix + "/summary/matched")
-    def summary_matched(p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
-        run, lo, hi, st = p
-        rows, total = q.matched_bills_page(s, run.id, lo, hi, st, limit=limit, offset=offset)
-        return {"rows": clean(rows), "total": int(total)}
+    def summary_matched(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
+        def compute():
+            run, lo, hi, st = p
+            rows, total = q.matched_bills_page(s, run.id, lo, hi, st, limit=limit, offset=offset)
+            return {"rows": clean(rows), "total": int(total)}
+        return cached_read(response_cache, data_version, request, s, "summary/matched", compute)
 
     @app.get(prefix + "/summary/matched/export")
     def summary_matched_export(p=Depends(period), u=Depends(signed_in), s=Depends(db)):
