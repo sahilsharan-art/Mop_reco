@@ -282,19 +282,58 @@ def test_transactions_page_equals_the_head_of_the_full_sort(padded):
         assert gf.transactions_page(s, 1, date(2025, 1, 1), date(2025, 1, 5), 'DEMO-A', 'digital', 10).empty
 
 
-def test_transactions_page_stops_reading_once_it_has_the_limit(padded, monkeypatch):
+def test_transactions_page_makes_one_store_scoped_pass(padded, monkeypatch):
     c, f, h = padded
     calls = []
     real = gf.gateway_frame
 
     def spy(session, run_id, lo, hi, with_ids, store=None, include_other=False):
-        calls.append((lo, hi))
+        calls.append((lo, hi, with_ids, store))
         return real(session, run_id, lo, hi, with_ids, store=store, include_other=include_other)
     monkeypatch.setattr(gf, 'gateway_frame', spy)
     with f() as s:
         gf.transactions_page(s, 1, FULL[0], FULL[1], 'DEMO-A', 'digital', 3)
-    assert calls and all(lo == hi for lo, hi in calls) and len(calls) < 7          # single days, newest first, and it did not walk all 7 dates
-    assert calls[0] == (date(2026, 2, 2), date(2026, 2, 2))
+    assert calls == [(FULL[0], FULL[1], True, 'DEMO-A')]
+
+
+def test_files_listing_picks_up_a_new_partition(world, monkeypatch):
+    import os
+    c, f, h = world
+    wh = source.WAREHOUSE
+    dates = {'2026-01-01', '2026-01-02', '2026-01-10'}
+    scans = []
+    real = os.scandir
+
+    def spy(path):
+        scans.append(str(path))
+        return real(path)
+    monkeypatch.setattr(gf.os, 'scandir', spy)
+    first = gf._files('axis_edc', dates)
+    assert [p.stem for p in first] == ['2026-01-01', '2026-01-10']
+    n = len(scans)
+    assert gf._files('axis_edc', dates) == first and len(scans) == n                 # the folder is listed once, not on every call
+    (wh / 'axis_edc' / '_manifest.parquet').write_bytes(b'x')                        # a stem starting with _ is never a partition
+    new = wh / 'axis_edc' / '2026-01-02.parquet'
+    new.write_bytes((wh / 'axis_edc' / '2026-01-01.parquet').read_bytes())
+    st = os.stat(wh / 'axis_edc')
+    os.utime(wh / 'axis_edc', ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))   # a coarse clock must not hide the change
+    again = gf._files('axis_edc', dates)
+    assert [p.stem for p in again] == ['2026-01-01', '2026-01-02', '2026-01-10'] and len(scans) > n
+    assert gf._files('no_such_folder', dates) == []
+
+
+def test_threaded_read_keeps_partition_order(padded, monkeypatch):
+    c, f, h = padded
+    with f() as s:
+        threaded = {}
+        for key, kw in {'plain': {}, 'ids': {}, 'store': {'store': 'DEMO-A'}, 'unmapped': {'store': gf.UNMAPPED}}.items():
+            threaded[key] = gateway_frame(s, 1, *FULL, True, **kw)
+        assert len(gf._files('paytm_settlement', gf._dates(*FULL))) > 4               # the threaded branch really was the one used
+        monkeypatch.setattr(gf, 'PARALLEL_MIN_FILES', 10_000)                         # the serial reference
+        for key, kw in {'plain': {}, 'ids': {}, 'store': {'store': 'DEMO-A'}, 'unmapped': {'store': gf.UNMAPPED}}.items():
+            serial = gateway_frame(s, 1, *FULL, True, **kw)
+            assert_frame_equal(threaded[key][0], serial[0], obj=key)
+            assert threaded[key][1] == serial[1]
 
 
 ROUTE_QUERIES = [f'mode={m}&target_store={t}&date_from=2026-01-01&date_to=2026-02-02' for m in ('digital', 'card', 'upi') for t in ('DEMO-A', 'DEMO-B')]
@@ -330,7 +369,7 @@ def test_the_route_gives_the_same_json_with_and_without_stored_totals(padded, mo
     for q, b, a in zip(ROUTE_QUERIES, before, after):
         assert a == b, q
     assert any(b'"rows":[{' in b for b in before)
-    assert calls and all(lo == hi and with_ids and st is not None for lo, hi, with_ids, st in calls)      # never the whole period, never every store
+    assert calls and all(with_ids and st is not None for lo, hi, with_ids, st in calls)      # the whole period is read WITH a store (the arrow filter keeps it small), never every store
 
 
 def test_a_period_outside_the_stored_range_still_gives_the_old_answer(padded):

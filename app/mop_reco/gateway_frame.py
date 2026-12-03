@@ -6,6 +6,9 @@ Nothing in here is a new rule: it was `api_v2_drill.gateway_frame` unchanged (ap
 """
 from __future__ import annotations
 
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import pandas as pd
@@ -25,11 +28,38 @@ def _dates(lo: date, hi: date) -> set:
     return {d.isoformat() for d in pd.date_range(lo, hi).date}
 
 
-def _files(name: str, dates: set) -> list:
-    folder = source.WAREHOUSE / name
-    if not folder.exists():
+_listing_cache: dict = {}
+_listing_lock = threading.Lock()
+PARALLEL_MIN_FILES = 4        # more partitions than this are read in threads; this many or fewer are read one after the other
+MAX_READ_THREADS = 8
+
+
+def _listing(folder) -> list:
+    """[(stem, path)] of the partitions in a warehouse folder, sorted by name, stems starting with `_` left out. Listed once and remembered with the
+    folder's own modified time: a run that adds or removes a partition changes that time, so the next call lists the folder again."""
+    key = str(folder)
+    try:
+        stamp = os.stat(key).st_mtime_ns
+    except OSError:
         return []
-    return [p for p in sorted(folder.glob("*.parquet")) if not p.stem.startswith("_") and p.stem in dates]
+    with _listing_lock:
+        hit = _listing_cache.get(key)
+        if hit and hit[0] == stamp:
+            return hit[1]
+    entries = []
+    with os.scandir(key) as it:
+        for e in it:
+            name = e.name
+            if name.endswith(".parquet") and not name.startswith("_"):
+                entries.append((name[:-8], folder / name))
+    entries.sort(key=lambda x: x[1].name)
+    with _listing_lock:
+        _listing_cache[key] = (stamp, entries)
+    return entries
+
+
+def _files(name: str, dates: set) -> list:
+    return [p for stem, p in _listing(source.WAREHOUSE / name) if stem in dates]
 
 
 def _num(series) -> pd.Series:
@@ -85,9 +115,14 @@ def gateway_frame(session, run_id: int, lo: date, hi: date, with_ids: bool, stor
         files = _files(name, dates)
         if not files:
             return pd.DataFrame(columns=columns)
-        if store is None:
-            return pd.concat([pd.read_parquet(p, columns=columns) for p in files], ignore_index=True)
-        return pd.concat([_read_store(p, columns, store) for p in files], ignore_index=True)
+        one = (lambda p: pd.read_parquet(p, columns=columns)) if store is None else (lambda p: _read_store(p, columns, store))
+        if len(files) > PARALLEL_MIN_FILES:
+            # pyarrow releases the GIL while it decodes; map keeps the input order, so the rows come out in the same order as the serial loop
+            with ThreadPoolExecutor(max_workers=min(MAX_READ_THREADS, os.cpu_count() or 4)) as pool:
+                frames = list(pool.map(one, files))
+        else:
+            frames = [one(p) for p in files]
+        return pd.concat(frames, ignore_index=True)
 
     pcols = ["business_date", "store", "status", "transaction_type", "payment_mode", "amount", "commission", "gst", "settled_amount"]
     if with_ids:
@@ -149,21 +184,9 @@ def _mode_filter(frame: pd.DataFrame, mode: str) -> pd.DataFrame:
 
 def transactions_page(session, run_id: int, lo: date, hi: date, store: str, mode: str, limit: int) -> pd.DataFrame:
     """The first `limit` transactions of one store and mode in [lo, hi], newest first: business_date descending, then gateway and transaction id ascending
-    (the order of the V2 "MDR transactions" list). Dates are read one at a time from the newest and the walk stops as soon as `limit` rows are in hand,
-    always finishing the date it is on, so the cut never splits a date's rows out of order."""
-    wanted = _dates(lo, hi)
-    days = sorted({p.stem for name in ("paytm_settlement", "axis_edc", "bajaj") for p in _files(name, wanted)}, reverse=True)
-    kept, have = [], 0
-    for day in days:
-        d = date.fromisoformat(day)
-        frame, _ = gateway_frame(session, run_id, d, d, True, store=store)
-        frame = _mode_filter(frame, mode)
-        if frame.empty:
-            continue
-        kept.append(frame.sort_values(["gateway", "txn_id"], ascending=True))
-        have += len(frame)
-        if have >= limit:
-            break
-    if not kept:
+    (the order of the V2 "MDR transactions" list). One pass over the store's rows of the period (the arrow filter keeps them few)."""
+    frame, _ = gateway_frame(session, run_id, lo, hi, True, store=store)
+    if frame.empty:
         return pd.DataFrame(columns=["gateway", "channel", "mode", "store", "business_date", "gross", "mdr", "gst", "net", "txn_id"])
-    return pd.concat(kept, ignore_index=True).head(limit)
+    frame = _mode_filter(frame, mode).sort_values(["business_date", "gateway", "txn_id"], ascending=[False, True, True])
+    return frame.head(limit).reset_index(drop=True)
