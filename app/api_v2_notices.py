@@ -16,6 +16,9 @@ from mop_reco import store_sheet_source as source
 
 LOG = logging.getLogger(__name__)
 _READINESS_TTL = 120.0
+# Controls that are still computed and stored with the run (Data notes, the export) but never raise a red banner: control d, a negative
+# closing balance on a store-day, on the operator's instruction (2026-12-03) - the cause is a store's own entry, corrected at the source.
+NO_BANNER_CONTROLS = {"d"}
 _readiness_cache: dict = {}
 
 
@@ -99,7 +102,7 @@ def build(session, run, date_from: date, date_to: date, store: str | None, confi
     try:
         static = source.load_static(run)
         for key, what, holds, detail in (static or {}).get("controls", []):
-            if not holds:
+            if not holds and key not in NO_BANNER_CONTROLS:
                 out.append({"key": f"control_{key}", "level": "error", "title": f"Control {key} FAILED", "text": f"{what}. {detail}"})
     except Exception:  # noqa: BLE001
         LOG.warning("control read failed", exc_info=True)

@@ -71,6 +71,22 @@ def test_notices_show_parked_axis_bills(setup):
     assert notes['parked_axis']['level'] == 'warning' and '1,500.50' in notes['parked_axis']['text']
 
 
+def test_a_failed_control_d_is_not_a_banner_but_any_other_failed_control_still_is(setup):
+    # 2026-12-03, on the operator's instruction: the "Control d FAILED" banner (a negative closing balance on a store-day) is not
+    # shown any more. The control itself is still computed and stored; every OTHER failed control keeps its red banner.
+    c, factory = setup
+    controls = [{'key': 'd', 'what': 'no negative closing balance on any store-day', 'holds': False, 'detail': '1 store-day(s) hold negative cash'},
+                {'key': 'e', 'what': 'the estate identity', 'holds': False, 'detail': 'off by 5.00'},
+                {'key': 'a', 'what': 'C = D + E', 'holds': True, 'detail': 'holds'}]
+    with factory() as s:
+        s.get(Run, 1).notes = json.dumps({'store_day_agg': {'static': {'controls': controls}}})
+        s.commit()
+    login(c)
+    notes = {n['key']: n for n in c.get('/api/mop/notices').json()['notices']}
+    assert 'control_d' not in notes
+    assert notes['control_e']['level'] == 'error' and 'Control e FAILED' in notes['control_e']['title']
+
+
 def test_exceptions_default_to_the_work_queue_keep_the_two_risks_apart_and_carry_remarks(setup):
     c, factory = setup
     _exception(factory, 'k-open-bill', 'open', 'bill_not_matched', 100.0)
