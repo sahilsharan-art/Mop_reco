@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_api_v2 import setup, login, ORIGIN  # noqa: E402,F401
 from mop_reco import manual_match as mm  # noqa: E402
-from mop_reco.db import Exception_, ManualMatch, StoreDayAgg  # noqa: E402
+from mop_reco.db import Exception_, ManualMatch, StoreDayAgg, StoreTask  # noqa: E402
 
 
 def _high_float_store(factory, store='DEMO-B', opening=90000, deposit=20000):
@@ -329,3 +329,51 @@ def test_a_filled_transactions_table_matches_by_the_bill_typed_and_never_by_both
     bad = _post_upload(c, h, both.getvalue(), kind='transactions').json()
     assert bad['rejected'] == 1 and 'not both' in str(bad['rows'])
     assert recorded == []
+
+
+# ------------------------------------------------------------------------------------------------ Store task summary on the Summary (2026-12-03)
+
+def _task(factory, tid, kind, store, amount, status='open', date='2026-01-01'):
+    with factory() as s:
+        s.add(StoreTask(id=tid, task_key=f'summary-{tid}', task_type=kind, store=store, business_date=date, amount=amount,
+                        raised_on=date, due_by=date, status=status, detail='{}'))
+        s.commit()
+
+
+def test_the_task_summary_counts_live_tasks_by_type_with_their_stores_and_value(setup):
+    c, f = setup                                         # the fixture already holds one live high-float task on DEMO-A (Rs 10,000)
+    _task(f, 10, 'open_bill', 'DEMO-A', 500.0)
+    _task(f, 11, 'open_bill', 'DEMO-A', 250.0, status='replied')
+    _task(f, 12, 'open_bill', 'DEMO-B', 700.0)
+    _task(f, 13, 'open_bill', 'DEMO-B', 9999.0, status='closed')   # closed: not live, never counted
+    _task(f, 14, 'cms_not_done', 'DEMO-A', 4000.0)
+    login(c)
+    rows = {r['type']: r for r in c.get('/api/mop/summary/task-types').json()['rows']}
+    assert rows['open_bill'] == {'type': 'open_bill', 'label': 'Open bill', 'stores': 2, 'tasks': 3, 'value': 1450.0}
+    assert rows['cms_not_done']['stores'] == 1 and rows['cms_not_done']['tasks'] == 1 and rows['cms_not_done']['value'] == 4000.0
+    assert rows['high_float']['tasks'] == 1 and rows['high_float']['value'] is None      # a float has no single value to total: shown as a dash
+    assert [r['type'] for r in c.get('/api/mop/summary/task-types').json()['rows']] == ['open_bill', 'cms_not_done', 'high_float']
+
+
+def test_a_task_type_opens_store_by_store_biggest_volume_first_and_follows_the_store_filter(setup):
+    c, f = setup
+    _task(f, 10, 'open_bill', 'DEMO-A', 500.0)
+    _task(f, 12, 'open_bill', 'DEMO-B', 700.0)
+    _task(f, 13, 'open_bill', 'DEMO-B', 100.0)
+    login(c)
+    body = c.get('/api/mop/summary/task-types/open_bill').json()
+    assert [(r['store'], r['tickets'], r['volume']) for r in body['rows']] == [('DEMO-B', 2, 800.0), ('DEMO-A', 1, 500.0)]
+    assert body['total_tickets'] == 3 and body['total_volume'] == 1300.0
+    assert body['group'] == 'Edc other tranx'                    # the heading the store-wise table carries over its two columns (as on the old Summary)
+    assert c.get('/api/mop/summary/task-types/cms_not_done').json()['group'] == 'Cms not deposit'
+    assert c.get('/api/mop/summary/task-types/high_float').json()['group'] == 'High float'
+    one = c.get('/api/mop/summary/task-types/open_bill?store=DEMO-A').json()
+    assert [r['store'] for r in one['rows']] == ['DEMO-A']
+    assert {r['type']: r['stores'] for r in c.get('/api/mop/summary/task-types?store=DEMO-A').json()['rows']}['open_bill'] == 1
+
+
+def test_the_task_summary_refuses_an_unknown_type_and_needs_a_sign_in(setup):
+    c, _ = setup
+    assert c.get('/api/mop/summary/task-types').status_code == 401
+    login(c)
+    assert c.get('/api/mop/summary/task-types/not_a_type').status_code == 404

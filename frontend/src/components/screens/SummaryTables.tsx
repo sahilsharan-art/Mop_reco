@@ -7,6 +7,7 @@ import { useWorkspace } from "../Workspace";
 import { Button } from "../ui";
 import { Collapsible, Grid, Pager } from "./shared";
 import { useDrill, type Level } from "../Drill";
+import { TaskSummary } from "./TaskSummary";
 
 const n0 = (v: unknown) => Number(v ?? 0).toLocaleString("en-IN");
 // CLAUDE.md 6.9d: a cash receivable is never shown negative (a credit above its deposit is a Defect B data item, listed on the Float screen)
@@ -36,6 +37,7 @@ export function SummaryTables({ data }: { data: Summary }) {
     <>
       <CashStatements cash={data.cash} />
       <MatchStrip />
+      <TaskSummary />
       <ByDate />
       <Matched />
       <DataNotes data={data} />

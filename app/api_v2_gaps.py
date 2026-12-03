@@ -25,8 +25,10 @@ from mop_reco import queries as q
 from mop_reco import store_scope
 from mop_reco import store_sheet as ss
 from mop_reco import store_sheet_source as source
+from mop_reco import store_task_summary as task_summary
+from mop_reco import store_tasks as tasks
 from mop_reco import table_upload as tu
-from mop_reco.db import CmsSlip, Exception_, ManualMatch, Run, TransactionRefund
+from mop_reco.db import CmsSlip, Exception_, ManualMatch, Run, StoreTask, TransactionRefund
 from mop_reco.export import ExportMeta, build_export
 from sqlalchemy import func
 
@@ -221,6 +223,35 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
                       "merged_bill_lines": ov.merged_bill_lines, "txns": dataclasses.asdict(ov.txns), "txns_ok": ov.txns_ok,
                       "txns_difference": ov.txns_difference, "unmapped_agrees": ov.unmapped_agrees_with_exceptions,
                       "exception_txns_n": ov.exception_txns_n, "merged_txn_rows": ov.merged_txn_rows})
+
+    # ------------------------------------------------------------------ STORE TASKS ON THE SUMMARY (2026-12-03)
+    # The table the old Summary carried between the cash cards and the bills / transactions block: live store tasks by type, each opening onto
+    # its stores. The engines are the Store Task page's own (`store_tasks.type_summary`, `store_task_summary.type_frame`), so the figures cannot differ.
+    def _task_filters(p):
+        return {"date_from": p[1], "date_to": p[2], "store": p[3]}
+
+    @app.get(prefix + "/summary/task-types")
+    def summary_task_types(p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        filters = _task_filters(p)
+        label_to_type = {label: kind for kind, label in tasks.TYPE_LABEL.items()}
+        rows = []
+        for rec in tasks.type_summary(s, date.today(), **filters).itertuples(index=False):
+            kind = label_to_type[rec[0]]
+            stores_n = (tasks._filtered(s, today=date.today(), statuses=tasks.LIVE_STATUSES, types=[kind], **filters)
+                        .with_entities(func.count(func.distinct(StoreTask.store))).scalar() or 0)
+            # a float is a balance, not an amount owed: it has no single value to total, so the parent row shows a dash (as the old Summary did)
+            rows.append({"type": kind, "label": rec[0], "stores": int(stores_n), "tasks": int(rec[1]),
+                         "value": None if kind == tasks.HIGH_FLOAT else round(float(rec[2]), 2)})
+        return clean({"rows": rows})
+
+    @app.get(prefix + "/summary/task-types/{task_type}")
+    def summary_task_type_stores(task_type: str, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        if task_type not in tasks.TYPES:
+            raise HTTPException(404, "Unknown task type.")
+        frame = task_summary.type_frame(s, date.today(), task_type, **_task_filters(p))
+        rows = [{"store": r[0], "tickets": int(r[1]), "volume": round(float(r[2]), 2)} for r in frame.itertuples(index=False)]
+        return clean({"type": task_type, "label": tasks.TYPE_LABEL[task_type], "group": dict(task_summary.GROUPS)[task_type], "rows": rows,
+                      "total_tickets": sum(r["tickets"] for r in rows), "total_volume": round(sum(r["volume"] for r in rows), 2)})
 
     @app.get(prefix + "/summary/controls")
     def summary_controls(p=Depends(period), u=Depends(signed_in), s=Depends(db)):

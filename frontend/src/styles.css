@@ -1962,3 +1962,15 @@ td.heat-neg {
     min-height: 52px;
   }
 }
+
+/* Store tasks by type on the Summary (2026-12-03): the + button column is narrow, the store-by-store table sits inside the row */
+.task-summary th:first-child, .task-summary td.task-summary-toggle { width: 44px; }
+.task-summary th:nth-child(2) { text-align: left; }
+.task-summary-stores > td { background: var(--surface-alt, rgba(0,0,0,0.02)); padding-top: 4px; padding-bottom: 12px; }
+.task-store-scroll { max-height: 360px; overflow-y: auto; }
+.task-store-table { border-collapse: collapse; font-size: 12px; }
+.task-store-table th, .task-store-table td { border: 1px solid var(--border); padding: 9px 14px; }
+.task-store-table th { text-align: center; font-weight: 600; color: var(--muted, #667085); background: var(--surface, #fff); }
+.task-store-table th.task-store-left, .task-store-table td.task-store-left { text-align: left; }
+.task-store-table td.numeric { text-align: right; }
+.task-store-total td { font-weight: 700; }
