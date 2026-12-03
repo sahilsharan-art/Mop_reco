@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { apiQuery, params } from "../../lib/api";
 import { useWorkspace } from "../Workspace";
@@ -100,6 +101,78 @@ export function TaskDashboard({ summary }: { summary: Record<string, unknown> | 
           </table>
         )}
       </section>
+      <StoreWiseSummary />
     </div>
+  );
+}
+
+type StoreWise = {
+  groups: { type: string; label: string }[];
+  rows: { store: string; cells: [number, number][] }[];
+  total: [number, number][];
+};
+// whole rupees with Indian grouping, whatever the Rs / Cr switch says (a store's task volume is a few thousand rupees)
+const whole = (v: unknown) => Math.round(Number(v ?? 0)).toLocaleString("en-IN");
+
+/** The store-wise summary: one row per store, three groups of (open tickets, volume), LIVE tasks only, with a Total row - the layout of the
+ * downloaded store-task summary sheet. Follows the sidebar's dates, region / cluster and store. */
+function StoreWiseSummary() {
+  const { filter } = useWorkspace();
+  const { data } = useQuery(apiQuery<StoreWise>(`/summary/task-stores?${params(filter)}`));
+  return (
+    <section className="task-type-card">
+      <header>
+        <h3>Store-wise summary</h3>
+        <span>{data ? `${n0(data.rows.length)} stores with live tasks` : ""}</span>
+      </header>
+      {!data ? (
+        <p className="muted">Reading the stores…</p>
+      ) : !data.rows.length ? (
+        <p className="muted">No live tasks for this selection.</p>
+      ) : (
+        <div className="task-store-scroll task-wide-scroll">
+          <table className="task-store-table task-wide-table">
+            <thead>
+              <tr>
+                <th rowSpan={2} className="task-store-left">Store code</th>
+                {data.groups.map((g) => (
+                  <th key={g.type} colSpan={2}>{g.label}</th>
+                ))}
+              </tr>
+              <tr>
+                {data.groups.map((g) => (
+                  <Fragment key={g.type}>
+                    <th>open ticket</th>
+                    <th>Volume</th>
+                  </Fragment>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {data.rows.map((r) => (
+                <tr key={r.store}>
+                  <td className="task-store-left">{r.store}</td>
+                  {r.cells.map(([n, v], i) => (
+                    <Fragment key={i}>
+                      <td className="numeric">{n0(n)}</td>
+                      <td className="numeric">{whole(v)}</td>
+                    </Fragment>
+                  ))}
+                </tr>
+              ))}
+              <tr className="task-store-total">
+                <td className="task-store-left">Total</td>
+                {data.total.map(([n, v], i) => (
+                  <Fragment key={i}>
+                    <td className="numeric">{n0(n)}</td>
+                    <td className="numeric">{whole(v)}</td>
+                  </Fragment>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }

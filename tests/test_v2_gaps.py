@@ -378,3 +378,23 @@ def test_the_task_summary_refuses_an_unknown_type_and_needs_a_sign_in(setup):
     assert c.get('/api/mop/summary/task-types').status_code == 401
     login(c)
     assert c.get('/api/mop/summary/task-types/not_a_type').status_code == 404
+
+
+def test_the_store_wise_task_summary_has_one_row_per_store_with_three_groups_and_a_total(setup):
+    c, f = setup                                         # the fixture holds one live high-float task on DEMO-A (Rs 10,000)
+    _task(f, 10, 'open_bill', 'DEMO-A', 500.0)
+    _task(f, 11, 'open_bill', 'DEMO-A', 250.0, status='replied')
+    _task(f, 12, 'open_bill', 'DEMO-B', 700.0)
+    _task(f, 13, 'open_bill', 'DEMO-B', 9999.0, status='closed')   # closed: not live, never counted
+    _task(f, 14, 'cms_not_done', 'DEMO-A', 4000.0)
+    login(c)
+    body = c.get('/api/mop/summary/task-stores').json()
+    assert [g['label'] for g in body['groups']] == ['Edc other tranx', 'High float', 'Cms not deposit']
+    rows = {r['store']: r for r in body['rows']}
+    assert rows['DEMO-A'] == {'store': 'DEMO-A', 'cells': [[2, 750.0], [1, 10000.0], [1, 4000.0]]}
+    assert rows['DEMO-B'] == {'store': 'DEMO-B', 'cells': [[1, 700.0], [0, 0.0], [0, 0.0]]}
+    assert body['total'] == [[3, 1450.0], [1, 10000.0], [1, 4000.0]]
+    assert [r['store'] for r in body['rows']] == ['DEMO-A', 'DEMO-B']          # store order
+    assert [r['store'] for r in c.get('/api/mop/summary/task-stores?store=DEMO-B').json()['rows']] == ['DEMO-B']
+    login_out = c.get('/api/mop/summary/task-stores')
+    assert login_out.status_code == 200

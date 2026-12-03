@@ -245,6 +245,18 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
                          "amount": round(float(rec[2]), 2)})   # the figure itself, for a screen that shows the float too (Store Task)
         return clean({"rows": rows})
 
+    @app.get(prefix + "/summary/task-stores")
+    def summary_task_stores(p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        """One row per store: for each of the three task types, (open tickets, volume) - LIVE tasks only, the Store Task tab's store-wise summary."""
+        frame = task_summary.summary_frame(s, date.today(), statuses=tasks.LIVE_STATUSES, **_task_filters(p))
+        groups = [{"type": kind, "label": label} for kind, label in task_summary.GROUPS]
+        rows = []
+        for rec in frame.itertuples(index=False):
+            # [Store code, g1 tickets, g1 volume, g2 tickets, g2 volume, g3 tickets, g3 volume] in GROUPS order
+            rows.append({"store": rec[0], "cells": [[int(rec[1 + 2 * i]), round(float(rec[2 + 2 * i]), 2)] for i in range(len(groups))]})
+        total = [[sum(r["cells"][i][0] for r in rows), round(sum(r["cells"][i][1] for r in rows), 2)] for i in range(len(groups))]
+        return clean({"groups": groups, "rows": rows, "total": total})
+
     @app.get(prefix + "/summary/task-types/{task_type}")
     def summary_task_type_stores(task_type: str, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
         if task_type not in tasks.TYPES:

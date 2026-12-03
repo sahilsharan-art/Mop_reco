@@ -2009,3 +2009,7 @@ button.task-kpi-count { justify-self: start; text-align: left; }
 .task-type-share small { display: inline-block; width: 42px; text-align: right; font-size: 11px; color: var(--muted-foreground); }
 @media (max-width: 900px) { .task-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 520px) { .task-kpis { grid-template-columns: 1fr; } .task-type-share { display: none; } }
+.task-wide-scroll { width: 100%; max-height: 520px; margin-bottom: 10px; }
+.task-wide-table { width: 100%; min-width: 640px; }
+.task-wide-table th:nth-child(n+2), .task-wide-table td.numeric { white-space: nowrap; }
+.task-wide-table thead tr:first-child th:not(:first-child) { border-left: 1px solid var(--hero-line); }
