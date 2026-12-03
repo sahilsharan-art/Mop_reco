@@ -1,11 +1,13 @@
 import { Fragment, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Minus, Plus } from "lucide-react";
-import { apiQuery, money, params } from "../../lib/api";
+import { apiQuery, params } from "../../lib/api";
 import { useWorkspace } from "../Workspace";
 import { Button } from "../ui";
 
 const n0 = (v: unknown) => Number(v ?? 0).toLocaleString("en-IN");
+// Whole rupees with Indian grouping, whatever the Rs / Cr switch says: a store's task volume is a few thousand rupees, and "Rs 0.02 Cr" hides it.
+const rs = (v: unknown) => Math.round(Number(v ?? 0)).toLocaleString("en-IN");
 
 type TypeRow = { type: string; label: string; stores: number; tasks: number; value: number | null };
 type StoreRows = {
@@ -29,7 +31,6 @@ export function TaskSummary() {
       <div className="section-heading">
         <div>
           <h2>Store tasks</h2>
-          <p>Live tasks only: open, replied or under review</p>
         </div>
       </div>
       <table className="strip task-summary">
@@ -61,7 +62,7 @@ export function TaskSummary() {
                   <td>{r.label}</td>
                   <td className="numeric">{n0(r.stores)}</td>
                   <td className="numeric">{n0(r.tasks)}</td>
-                  <td className="numeric">{r.value === null ? "-" : money(r.value)}</td>
+                  <td className="numeric">{r.value === null ? "-" : rs(r.value)}</td>
                 </tr>
                 {isOpen ? (
                   <tr className="task-summary-stores">
@@ -103,13 +104,13 @@ function StoreByStore({ type }: { type: string }) {
             <tr key={r.store}>
               <td className="task-store-left">{r.store}</td>
               <td className="numeric">{n0(r.tickets)}</td>
-              <td className="numeric">{money(r.volume)}</td>
+              <td className="numeric">{rs(r.volume)}</td>
             </tr>
           ))}
           <tr className="task-store-total">
             <td className="task-store-left">Total</td>
             <td className="numeric">{n0(data.total_tickets)}</td>
-            <td className="numeric">{money(data.total_volume)}</td>
+            <td className="numeric">{rs(data.total_volume)}</td>
           </tr>
         </tbody>
       </table>
