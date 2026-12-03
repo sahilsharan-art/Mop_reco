@@ -21,14 +21,20 @@ export const titles: Record<ScreenKind, string> = {
 export const columns: Partial<Record<ScreenKind, string[]>> = {
   tasks: [
     "Task id",
+    "Type",
     "Store",
     "Business date",
-    "Type",
+    "Detail",
     "Amount",
-    "Due by",
+    "Raised on",
+    "Age (days)",
     "Status",
     "Store reply",
+    "Replied by",
+    "Replied at",
     "HO remark",
+    "Closed on",
+    "Closed by",
   ],
   cash: [
     "store",

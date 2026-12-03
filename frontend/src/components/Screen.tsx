@@ -69,6 +69,8 @@ import { RecordModal } from "./screens/RecordModal";
 import { MasterModal } from "./screens/MasterModal";
 import { CreateUser } from "./screens/CreateUser";
 import { UploadModal } from "./screens/UploadModal";
+// a task's amount is shown as the plain figure (2,254.00), whatever the Rs / Cr switch says (2026-12-03)
+const plainAmount = (v: unknown) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 /** The click-through behind a cell of the generic tables: a store-day figure opens its ledger, a task opens its bill / voucher / slips. */
 function cellDrill(kind: string, key: string, row: Record<string, unknown>): Level | null {
   if (kind === "cash" && typeof row[key] === "number" && row["store"] && (row["date"] || row["business_date"]) && !/^(total_sale|digital_sale)$/.test(key))
@@ -319,7 +321,7 @@ export function Screen({ kind }: { kind: ScreenKind }) {
         <span className="toolbar-count">{rows.length} shown</span>
       </div>
       <div className="table-scroll">
-        <table>
+        <table className={kind === "tasks" ? "task-grid" : undefined}>
           <thead>
             <tr>
               {shownColumns.map((key) => (
@@ -366,7 +368,7 @@ export function Screen({ kind }: { kind: ScreenKind }) {
           <tbody>
             {rows.map((row, i) => (
               <tr
-                data-tone={rowTone(row)}
+                data-tone={kind === "tasks" ? undefined : rowTone(row)}
                 key={String(
                   row["_id"] ??
                     row["id"] ??
@@ -380,9 +382,11 @@ export function Screen({ kind }: { kind: ScreenKind }) {
                     style={
                       index === 0
                         ? undefined
-                        : heatOf(shown(key, row[key]), rows, key)
+                        : kind === "tasks"
+                          ? undefined
+                          : heatOf(shown(key, row[key]), rows, key)
                     }
-                    className={`${index === 0 ? "sticky-cell" : ""} ${typeof row[key] === "number" ? `numeric heat ${(shown(key, row[key]) as number) < 0 ? "heat-neg" : ""}` : ""}`}
+                    className={`${index === 0 ? "sticky-cell" : ""} ${typeof row[key] === "number" ? (kind === "tasks" ? "numeric" : `numeric heat ${(shown(key, row[key]) as number) < 0 ? "heat-neg" : ""}`) : ""}`}
                   >
                     {/status|role|active|negative_float/.test(
                       key.toLowerCase(),
@@ -390,7 +394,8 @@ export function Screen({ kind }: { kind: ScreenKind }) {
                       <Pill tone={toneFor(key, row[key])}>
                         {display(row[key], key)}
                       </Pill>
-                    ) : /^(type|reason|exception_type)$/i.test(key) &&
+                    ) : kind !== "tasks" &&
+                      /^(type|reason|exception_type)$/i.test(key) &&
                       typeof row[key] === "string" ? (
                       <span className="type-chip">
                         {label(String(row[key]))}
@@ -398,7 +403,7 @@ export function Screen({ kind }: { kind: ScreenKind }) {
                     ) : (
                       (() => {
                         const to = cellDrill(kind, key, row);
-                        const text = display(shown(key, row[key]), key);
+                        const text = kind === "tasks" && key === "Amount" && typeof row[key] === "number" ? plainAmount(row[key]) : display(shown(key, row[key]), key);
                         return to && row[key] ? <button type="button" className="amount-link" onClick={() => drill.open(to)}>{text}</button> : text;
                       })()
                     )}
