@@ -346,7 +346,10 @@ def create_app(session_factory=None, config=None, origin=None):
                       'asserted': int(s.query(func.count(ManualMatch.id)).filter(ManualMatch.status == mm.STATUS_ASSERTED, ManualMatch.lifecycle == 'active').scalar() or 0)})
 
     @app.get(PREFIX + '/notices')
-    def notices_for(p=Depends(period_any), u=Depends(signed_in), s=Depends(db)):
+    def notices_for(request: Request, p=Depends(period_any), u=Depends(signed_in), s=Depends(db)):
+        return cached_read(response_cache, data_version, request, s, 'notices', lambda: _notices(s, p), run_id=p[0].id)
+
+    def _notices(s, p):
         """The warnings the Streamlit dashboard showed on every page: cut-off POS file, parked Axis, unreconciled months, failed controls, MISMATCH."""
         run, lo, hi, st = p
         # one minute per (run, period, store, manual-match state): the MISMATCH controls cost about 2 s to compute and every screen asks
@@ -580,7 +583,8 @@ def create_app(session_factory=None, config=None, origin=None):
     import api_v2_extra
     api_v2_extra.register(app, db=db, signed_in=signed_in, cfg=cfg, clean=clean, prefix=PREFIX)
     import api_v2_drill
-    api_v2_drill.register(app, db=db, signed_in=signed_in, cfg=cfg, clean=clean, prefix=PREFIX, period=period)
+    api_v2_drill.register(app, db=db, signed_in=signed_in, cfg=cfg, clean=clean, prefix=PREFIX, period=period,
+                          response_cache=response_cache, data_version=data_version)
     import api_v2_drill2
     api_v2_drill2.register(app, db=db, signed_in=signed_in, cfg=cfg, clean=clean, prefix=PREFIX, period=period,
                            response_cache=response_cache, data_version=data_version)

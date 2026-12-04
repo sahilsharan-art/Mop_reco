@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_api_v2 import setup, login, ORIGIN  # noqa: E402,F401
 from test_api_v2_workflows import workflow  # noqa: E402,F401
+from test_v2_drill import world, D as DRILL_DAY  # noqa: E402,F401
 import api_v2_cache  # noqa: E402
 from api_v2_cache import DataVersion, ResponseCache  # noqa: E402
 from mop_reco import manual_match as mm  # noqa: E402
@@ -42,6 +43,10 @@ def _counting(monkeypatch, module, name):
 
 
 # ------------------------------------------------------------------------------------------------ the cache itself
+
+def test_the_default_life_is_fifteen_minutes():
+    assert ResponseCache().ttl == 900
+
 
 def test_entries_expire_after_the_ttl():
     clock = FakeClock()
@@ -170,6 +175,91 @@ def test_the_oldest_entries_are_evicted_above_max_items():
     assert calls == [1]                                              # key 0 was the oldest and is gone
 
 
+# ------------------------------------------------------------------------------------------------ the version memo
+
+def _memo_version(setup, memo_seconds=2.0):
+    c, f = setup
+    clock = FakeClock()
+    calls = []
+
+    def match_state(s):
+        calls.append(1)
+        return (0, 0, 0)
+    return DataVersion(match_state, clock=clock, memo_seconds=memo_seconds), clock, calls, f
+
+
+def test_two_version_reads_within_two_seconds_compute_once(setup):
+    version, clock, calls, f = _memo_version(setup)
+    with f() as s:
+        first = version.current(s)
+        clock.now += 1.9
+        assert version.current(s) == first
+    assert len(calls) == 1
+
+
+def test_the_version_is_recomputed_once_the_memo_is_older_than_two_seconds(setup):
+    version, clock, calls, f = _memo_version(setup)
+    with f() as s:
+        version.current(s)
+        clock.now += 2.0
+        version.current(s)
+        version.current(s)
+    assert len(calls) == 2
+
+
+def test_a_change_outside_the_api_is_picked_up_within_two_seconds(setup):
+    version, clock, calls, f = _memo_version(setup)
+    with f() as s:
+        before = version.current(s)
+        s.add(Run(id=2, started_at=datetime(2026, 1, 2), finished_at=datetime(2026, 1, 2), business_dates='[]', status='completed'))
+        s.commit()
+        assert version.current(s) == before                    # still the memo
+        clock.now += 2.1
+        assert version.current(s) != before                    # a new completed run is seen after the memo lapses
+
+
+def test_bump_clears_the_memo_so_the_next_read_sees_a_write(setup):
+    version, clock, calls, f = _memo_version(setup)
+    with f() as s:
+        before = version.current(s)
+        version.bump()
+        after = version.current(s)
+    assert after != before and len(calls) == 2                  # no clock advance: the bump alone forced the recompute
+
+
+def test_a_bump_during_the_computation_is_not_memoised_over(setup):
+    c, f = setup
+    clock = FakeClock()
+    holder = {}
+
+    def match_state(s):
+        holder['v'].bump()                                      # a write lands while the version is being computed
+        return (0, 0, 0)
+    version = DataVersion(match_state, clock=clock, memo_seconds=2.0)
+    holder['v'] = version
+    with f() as s:
+        stale = version.current(s)
+        fresh = version.current(s)                              # must not be served the memo of the pre-bump computation
+    assert stale != fresh
+
+
+def test_memo_seconds_zero_never_memoises(setup):
+    version, clock, calls, f = _memo_version(setup, memo_seconds=0)
+    with f() as s:
+        version.current(s)
+        version.current(s)
+    assert len(calls) == 2
+
+
+def test_a_manual_match_recorded_through_the_api_is_visible_to_the_next_read(workflow):
+    c, _ = workflow
+    h = login(c)
+    assert c.get('/api/mop/exceptions/bills').json()['total'] == 1
+    data = dict(run_id=1, bill_no='SYN-BILL-1', transaction_ref='90000000000000000001', reason_code='operator_review', reason='Synthetic evidence', confirmed=True)
+    assert c.post('/api/mop/matching/apply', headers=h, json=data).status_code == 200      # no clock advance: the bump clears the memo
+    assert c.get('/api/mop/exceptions/bills').json()['total'] == 0
+
+
 # ------------------------------------------------------------------------------------------------ the routes
 
 def test_second_identical_request_is_served_without_recomputing(setup, monkeypatch):
@@ -217,9 +307,14 @@ def test_signing_in_does_not_clear_the_cache(setup, monkeypatch):
     assert len(calls) == 1
 
 
+def _unmemoed(client):
+    """A DataVersion over the app's own match_state with the 2 s memo off: these tests change the database directly, outside the API."""
+    return DataVersion(client.app.state.data_version._match_state, memo_seconds=0)
+
+
 def test_recording_a_manual_match_changes_the_version(setup):
     c, f = setup
-    version = c.app.state.data_version
+    version = _unmemoed(c)
     with f() as s:
         s.add(R1BillLine(run_id=1, business_date='2026-01-01', store='DEMO-A', bill_no='B1', line_seq=1, mop='PAYTM EDC',
                          mop_class='digital', amount=500.0, matched=False, status='x'))
@@ -236,7 +331,7 @@ def test_recording_a_manual_match_changes_the_version(setup):
 
 def test_a_refund_changes_the_version(setup):
     c, f = setup
-    version = c.app.state.data_version
+    version = _unmemoed(c)
     with f() as s:
         before = version.current(s)
         s.add(TransactionRefund(gateway='paytm', transaction_ref='T9', business_date='2026-01-01', store='DEMO-A', amount=10.0,
@@ -249,7 +344,7 @@ def test_a_refund_changes_the_version(setup):
 def test_a_new_completed_run_changes_the_version_and_drops_old_entries(setup, monkeypatch):
     c, f = setup
     login(c)
-    version = c.app.state.data_version
+    version = _unmemoed(c)
     calls = _counting(monkeypatch, store_task_summary, 'summary_frame')
     with f() as s:
         before = version.current(s)
@@ -267,7 +362,7 @@ def test_a_new_completed_run_changes_the_version_and_drops_old_entries(setup, mo
 
 def test_a_run_still_in_progress_does_not_change_the_version(setup):
     c, f = setup
-    version = c.app.state.data_version
+    version = _unmemoed(c)
     with f() as s:
         before = version.current(s)
         s.add(Run(id=2, started_at=datetime(2026, 1, 2), business_dates='[]', status='running'))
@@ -421,3 +516,38 @@ def test_the_cluster_read_keys_on_its_run_id_query_value_and_never_caches_an_err
     k1 = api_v2_cache.cache_key(_FakeRequest([('run_id', '1')]), 'exceptions/clusters/{cid}', cid=1)
     k2 = api_v2_cache.cache_key(_FakeRequest([('run_id', '2')]), 'exceptions/clusters/{cid}', cid=1)
     assert k1 != k2
+
+
+# ------------------------------------------------------------------------------------------------ /notices and the drill reads
+
+DRILL_READS = ['/notices', '/drill/sale/dates', f'/drill/sale/stores?business_date={DRILL_DAY}',
+               f'/drill/sale/bills?business_date={DRILL_DAY}&target_store=DEMO-A', '/drill/mdr?mode=card', '/drill/mdr?mode=digital',
+               '/drill/mdr/transactions?mode=card&target_store=DEMO-A']
+
+
+@pytest.mark.parametrize('path', DRILL_READS)
+def test_notices_and_the_drill_reads_are_cached_and_byte_identical(world, path):
+    c, _, _ = world
+    cache = c.app.state.response_cache
+    assert len(cache) == 0
+    miss = c.get('/api/mop' + path)
+    assert miss.status_code == 200, miss.text
+    assert len(cache) == 1                                           # stored exactly once: the route is wrapped
+    hit = c.get('/api/mop' + path)
+    assert hit.status_code == 200 and hit.content == miss.content
+    assert hit.headers['cache-control'] == 'no-store'
+    assert len(cache) == 1
+
+
+@pytest.mark.parametrize('path,status', [('/drill/mdr/transactions?mode=bogus&target_store=DEMO-A', 422),
+                                         ('/drill/mdr/transactions?mode=card&target_store=DEMO-A&store=DEMO-B', 409),
+                                         ('/drill/mdr?mode=bogus', 422),
+                                         (f'/drill/sale/bills?business_date=2025-05-05&target_store=DEMO-A', 409),
+                                         (f'/drill/sale/bills?business_date={DRILL_DAY}&target_store=DEMO-A&store=DEMO-B', 409)])
+def test_a_drill_error_is_never_cached(world, path, status):
+    c, _, _ = world
+    cache = c.app.state.response_cache
+    assert c.get('/api/mop' + path).status_code == status
+    assert len(cache) == 0
+    assert c.get('/api/mop' + path).status_code == status
+    assert len(cache) == 0

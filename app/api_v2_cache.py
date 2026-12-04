@@ -10,8 +10,12 @@ How a stale figure is prevented:
     stored under equals the caller's current version, and only while younger than the TTL.
   * `DataVersion.bump()` raises the epoch. `create_app` calls it after EVERY successful write that goes through this API (any non-GET
     request that returns < 400 and is not a sign-in / sign-out): remarks, store replies, master edits, uploads, matches, refunds, runs.
-  * A change made OUTSIDE this API - a script, the Streamlit dashboard, a run in another process - does not bump the epoch. A new completed
-    run is still seen at once (its id is in the version); anything else is bounded by the TTL (120 s default).
+  * API writes, uploads, runs started here and manual matches / refunds invalidate THROUGH THE DATA VERSION at once; the TTL (15 minutes by
+    default since 2026-12-04, measured on production: a 2-minute life made nearly every visit a cold compute) therefore bounds only changes made
+    OUTSIDE this API - a script, the Streamlit dashboard, a run in another process, which do not bump the epoch. A new completed run is still
+    seen within the version memo (its id is in the version).
+  * The version itself is memoised for 2 seconds (it runs several queries, ~125 ms against the remote PostgreSQL, on every request). `bump()`
+    clears the memo, so a write made through this API is visible to the very next read; a change made outside the API is picked up within 2 s.
   * The window between a write's COMMIT and the epoch bump (the bump happens when the response is returned) is accepted: a read arriving in
     that instant can still hit the old entry, once; the bump then makes every later read recompute.
   * Writes under `/api/mop/auth/*` (sign-in, sign-out, password change) do NOT bump the epoch: they change no cached figure, and bumping
@@ -56,21 +60,33 @@ def latest_run_id(session) -> int | None:
 class DataVersion:
     """What the cached answers depend on. `match_state_fn(session)` is the manual-match state tuple already used by the sheet cache."""
 
-    def __init__(self, match_state_fn: Callable[[Any], Any]):
+    def __init__(self, match_state_fn: Callable[[Any], Any], clock: Callable[[], float] = time.monotonic, memo_seconds: float = 2.0):
         self._match_state = match_state_fn
+        self._clock = clock
+        self.memo_seconds = memo_seconds
         self._lock = threading.Lock()
         self.epoch = 0
+        self._memo: tuple | None = None                     # (taken_at, epoch, version)
 
     def bump(self) -> None:
         with self._lock:
             self.epoch += 1
+            self._memo = None                               # a write is visible to the very next read
 
     def current(self, session) -> str:
+        now = self._clock()
         with self._lock:
             epoch = self.epoch
+            memo = self._memo
+            if memo is not None and memo[1] == epoch and now - memo[0] < self.memo_seconds:
+                return memo[2]
         refunds = session.query(func.count(TransactionRefund.id), func.max(TransactionRefund.id)).one()
         parts = (latest_run_id(session) or 0, epoch, self._match_state(session), (int(refunds[0] or 0), int(refunds[1] or 0)))
-        return hashlib.sha1(repr(parts).encode("utf-8")).hexdigest()[:16]
+        version = hashlib.sha1(repr(parts).encode("utf-8")).hexdigest()[:16]
+        with self._lock:
+            if self.epoch == epoch:                         # a bump while we computed means this value may already be stale: do not keep it
+                self._memo = (now, epoch, version)
+        return version
 
 
 class _Flight:
@@ -83,7 +99,7 @@ class _Flight:
 
 
 class ResponseCache:
-    def __init__(self, ttl_seconds: float = 120, max_items: int = 120, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, ttl_seconds: float = 900, max_items: int = 120, clock: Callable[[], float] = time.monotonic):
         self.ttl = ttl_seconds
         self.max_items = max_items
         self._clock = clock

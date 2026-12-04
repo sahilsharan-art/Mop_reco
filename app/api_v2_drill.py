@@ -22,9 +22,10 @@ import time
 from datetime import date
 
 import pandas as pd
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
 from sqlalchemy import func
 
+from api_v2_cache import cached_read
 from mop_reco import manual_match as mm
 from mop_reco import gateway_agg
 from mop_reco import gateway_frame as gateway_frame_module
@@ -94,7 +95,7 @@ def summary_of(table: pd.DataFrame) -> dict:
             "transactions": int(table["transactions"].sum()) if len(table) else 0, "mdr_pct": (mdr / gross * 100) if gross else 0.0}
 
 
-def register(app, *, db, signed_in, cfg, clean, prefix, period):
+def register(app, *, db, signed_in, cfg, clean, prefix, period, response_cache, data_version):
     # ---------------------------------------------------------------------------------------------------------- sale: date-wise
     def sale_rows(s, run_id, lo, hi, scope, by_date=None, by_store=False):
         """mop_day_agg grouped by date (or by store of one date), split by bucket. Rows are (date, store-or-None, bucket, sum) so the same
@@ -151,7 +152,10 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period):
         return counts
 
     @app.get(prefix + "/drill/sale/dates")
-    def sale_dates(p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def sale_dates(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        return cached_read(response_cache, data_version, request, s, "drill/sale/dates", lambda: _sale_dates(s, p), run_id=p[0].id)
+
+    def _sale_dates(s, p):
         run, lo, hi, st = p
         per = pivot(sale_rows(s, run.id, lo, hi, st), 0)
         rows = []
@@ -164,7 +168,10 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period):
                       "formula": "Total sale = Total digital + Total cash + Gift voucher + Credit note received + Credit note issued"})
 
     @app.get(prefix + "/drill/sale/stores")
-    def sale_stores(business_date: date, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def sale_stores(business_date: date, request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        return cached_read(response_cache, data_version, request, s, "drill/sale/stores", lambda: _sale_stores(s, p, business_date), run_id=p[0].id)
+
+    def _sale_stores(s, p, business_date):
         run, lo, hi, st = p
         d = business_date.isoformat()
         per = pivot(sale_rows(s, run.id, business_date, business_date, st, by_date=d, by_store=True), 1)
@@ -177,7 +184,10 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period):
 
     # ---------------------------------------------------------------------------------------------------------- sale: bill-wise
     @app.get(prefix + "/drill/sale/bills")
-    def sale_bills(business_date: date, target_store: str = Query(min_length=1, max_length=100), bucket: str = "", p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def sale_bills(request: Request, business_date: date, target_store: str = Query(min_length=1, max_length=100), bucket: str = "", p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        return cached_read(response_cache, data_version, request, s, "drill/sale/bills", lambda: _sale_bills(s, p, business_date, target_store, bucket), run_id=p[0].id)
+
+    def _sale_bills(s, p, business_date, target_store, bucket):
         run, lo, hi, st = p
         if not store_scope.contains(st, target_store):
             raise HTTPException(409, "That store is outside the store filter you have chosen.")
@@ -261,8 +271,11 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period):
             raise HTTPException(422, "mode must be card, upi or digital.")
 
     @app.get(prefix + "/drill/mdr")
-    def mdr(mode: str, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def mdr(request: Request, mode: str, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
         check_mode(mode)
+        return cached_read(response_cache, data_version, request, s, "drill/mdr", lambda: _mdr(s, p, mode), run_id=p[0].id)
+
+    def _mdr(s, p, mode):
         run, lo, hi, st = p
         stored = gateway_agg.small_frame(s, run.id, lo, hi, st)           # the totals computed once per run (None: an older run without them)
         if stored is not None:
@@ -278,8 +291,11 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period):
                                "not the POS bill sale of the Summary matrix."})
 
     @app.get(prefix + "/drill/mdr/transactions")
-    def mdr_transactions(mode: str, target_store: str = Query(min_length=1, max_length=100), p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+    def mdr_transactions(request: Request, mode: str, target_store: str = Query(min_length=1, max_length=100), p=Depends(period), u=Depends(signed_in), s=Depends(db)):
         check_mode(mode)
+        return cached_read(response_cache, data_version, request, s, "drill/mdr/transactions", lambda: _mdr_transactions(s, p, mode, target_store), run_id=p[0].id)
+
+    def _mdr_transactions(s, p, mode, target_store):
         run, lo, hi, st = p
         if not store_scope.contains(st, target_store):
             raise HTTPException(409, "That store is outside the store filter you have chosen.")
