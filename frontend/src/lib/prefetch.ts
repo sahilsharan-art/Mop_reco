@@ -3,7 +3,7 @@
 // entry has exactly the key the screen reads. prefetchQuery skips data still fresh under the client's staleTime and never throws.
 import type { FetchQueryOptions, QueryClient } from "@tanstack/react-query";
 import { ApiError, apiQuery, noticesQuery, screenQuery, type Filter } from "./api";
-import { cmsPath, exceptionBillsPath, floatPath, matchingPath, refundsPath, screenPath, summaryTablesPath, taskStoresPath, taskTypesPath } from "./paths";
+import { cmsPath, exceptionBillsPath, exceptionStripPath, floatPath, matchingPath, refundsPath, screenPath, summaryTablesPath, taskStoresPath, taskTypesPath } from "./paths";
 
 export type ScreenKey = "summary" | "tasks" | "cash" | "float" | "exceptions" | "cms" | "matching" | "refunds";
 
@@ -37,6 +37,7 @@ export function screenQueries(screen: ScreenKey, filter: Filter): ScreenQuery[] 
         screenQuery(screenPath("summary", filter)),
         apiQuery<unknown>(summaryTablesPath(filter)),
         apiQuery<unknown>(taskTypesPath(filter)),
+        apiQuery<unknown>(exceptionStripPath(filter)),
         noticesQuery(filter),
       ];
     case "tasks":

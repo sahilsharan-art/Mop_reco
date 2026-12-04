@@ -1310,162 +1310,6 @@ tfoot td {
 .insight-ribbon svg {
   color: oklch(0.55 0.2 290);
 }
-.dash-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 6px;
-}
-.dash-card {
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: linear-gradient(180deg, var(--card), var(--background));
-  padding: 14px 16px;
-  box-shadow: var(--shadow-soft);
-  transition:
-    transform 0.2s,
-    box-shadow 0.2s;
-}
-.dash-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 10px 40px -8px oklch(0.2 0.05 250/0.16);
-}
-.ring-wrap {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-}
-.ring {
-  --pct: 0%;
-  width: 118px;
-  height: 118px;
-  border-radius: 50%;
-  display: grid;
-  place-content: center;
-  text-align: center;
-  background:
-    radial-gradient(closest-side, var(--card) 76%, transparent 77%),
-    conic-gradient(oklch(0.6 0.15 175) var(--pct), oklch(0.92 0.03 25) 0);
-}
-.ring strong {
-  font-size: 22px;
-}
-.ring small {
-  font-size: 11px;
-  color: var(--muted-foreground);
-}
-.ring-legend {
-  flex: 1;
-  display: grid;
-  gap: 8px;
-  margin: 0;
-}
-.ring-legend div {
-  display: flex;
-  justify-content: space-between;
-  font-size: 13px;
-}
-.ring-legend dt {
-  color: var(--muted-foreground);
-}
-.ring-legend dd {
-  margin: 0;
-  font-weight: 700;
-}
-.ring-legend .ok {
-  color: var(--success);
-}
-.ring-legend .bad {
-  color: var(--danger);
-}
-.risk-bar,
-.mix-bar {
-  display: flex;
-  height: 10px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: var(--muted);
-  margin-bottom: 10px;
-}
-.rb-danger {
-  background: linear-gradient(90deg, oklch(0.6 0.22 25), oklch(0.65 0.2 5));
-}
-.rb-warning {
-  background: linear-gradient(90deg, oklch(0.72 0.17 60), oklch(0.8 0.14 85));
-}
-.rb-neutral {
-  background: oklch(0.65 0.05 260);
-}
-.risk-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 10px;
-  margin-bottom: 6px;
-  border-radius: 10px;
-  border-left: 4px solid oklch(0.65 0.05 260);
-  background: var(--muted);
-}
-.risk-row div {
-  flex: 1;
-  min-width: 0;
-}
-.risk-row strong {
-  display: block;
-  font-size: 13px;
-}
-.risk-row small {
-  font-size: 11px;
-  color: var(--muted-foreground);
-}
-.risk-row b {
-  font-size: 13px;
-}
-.rr-danger {
-  border-left-color: var(--danger);
-  background: var(--danger-tint);
-}
-.rr-danger b {
-  color: var(--danger);
-}
-.rr-warning {
-  border-left-color: oklch(0.72 0.17 60);
-  background: var(--warning-tint);
-}
-.mix-a {
-  background: linear-gradient(90deg, var(--primary), oklch(0.6 0.15 270));
-}
-.mix-b {
-  background: linear-gradient(90deg, oklch(0.6 0.15 200), oklch(0.7 0.14 180));
-}
-.mix-c {
-  background: linear-gradient(90deg, oklch(0.8 0.13 85), oklch(0.72 0.16 60));
-}
-.mix-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--border);
-  font-size: 13px;
-}
-.mix-row i {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-}
-.mix-row span {
-  flex: 1;
-}
-.mix-row em {
-  font-style: normal;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-.mix-row b {
-  min-width: 110px;
-  text-align: right;
-}
 .exception-line {
   background-image: linear-gradient(
     90deg,
@@ -1477,11 +1321,6 @@ tfoot td {
   height: 220px;
   border: 1px dashed var(--border);
   border-radius: 12px;
-}
-@media (max-width: 1000px) {
-  .dash-grid {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* V2.3 shared workflow presentation */
@@ -1514,26 +1353,11 @@ body {
 .executive-band,
 .metric,
 .table-scroll,
-.dash-card,
 .insight-ribbon {
   border-radius: 8px;
 }
 .executive-band:after {
   background: none;
-}
-.dash-card {
-  background: none;
-  border: 0;
-  border-top: 2px solid var(--border);
-  box-shadow: none;
-  padding: 14px 0;
-  transform: none !important;
-}
-.dash-card:hover {
-  box-shadow: none;
-}
-.dash-grid {
-  gap: 24px;
 }
 .metric {
   background: var(--metric-gradient);
@@ -1730,13 +1554,6 @@ td.heat-neg {
   }
   .bulk-metrics .metric {
     padding: 10px 8px;
-  }
-  .ring-wrap {
-    gap: 12px;
-  }
-  .ring-legend div {
-    flex-wrap: wrap;
-    gap: 6px;
   }
   .exception-line {
     flex-wrap: wrap;
@@ -2047,3 +1864,64 @@ button.task-kpi-count { justify-self: start; text-align: left; }
 @media (prefers-reduced-motion: reduce) {
   .skeleton { animation: none; background: var(--muted); }
 }
+
+/* ---- Summary dashboard cards (4 Dec 2026): exception strip, card shell, Particulars and Store Tasks ---- */
+:root {
+  --card-head-navy: linear-gradient(90deg, oklch(0.24 0.09 245), oklch(0.33 0.14 255));
+  --card-head-teal: linear-gradient(90deg, oklch(0.46 0.09 215), oklch(0.56 0.1 205));
+  --card-radius: 16px;
+  --strip-bg: linear-gradient(90deg, oklch(0.96 0.03 20), oklch(0.93 0.05 20));
+  --strip-line: oklch(0.86 0.06 20);
+  --strip-ink: oklch(0.45 0.2 25);
+}
+.summary-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin: 0 0 16px; align-items: start; }
+@media (min-width: 1100px) { .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.dash-card2 { min-width: 0; border: 1px solid var(--border); border-radius: var(--card-radius); background: var(--card); box-shadow: var(--shadow-soft); overflow: hidden; }
+.dash-card2-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; color: #fff; background: var(--card-head-navy); }
+.dash-card2-teal .dash-card2-head { background: var(--card-head-teal); }
+.dash-card2-head h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 16px; font-weight: 700; color: #fff; flex: 1 1 auto; min-width: 0; }
+.dash-card2-head h2 span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-card2-pill { flex: none; padding: 4px 12px; border-radius: 999px; background: oklch(1 0 0 / 0.16); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.dash-card2-action { flex: none; }
+.dash-card2-link { display: inline-flex; align-items: center; gap: 6px; color: #fff; font-size: 13px; font-weight: 600; text-decoration: none; }
+.dash-card2-link:hover { text-decoration: underline; }
+.dash-card2-body { padding: 0; }
+@media (max-width: 520px) { .dash-card2-head { flex-wrap: wrap; } .dash-card2-pill { order: 3; } }
+
+/* Particulars inside a card: the table fills the card, the Receivable row is amber */
+.dash-card2-body .table-scroll { border: 0; border-radius: 0; box-shadow: none; max-height: none; }
+.dash-card2-body .matrix { width: 100%; }
+.matrix tbody tr.matrix-receivable td { background: var(--warning-tint); }
+.matrix tbody tr.matrix-receivable td:first-child { color: var(--warning); font-weight: 700; }
+.matrix tbody tr.matrix-receivable .amount-link { color: var(--strip-ink); text-decoration: underline; font-weight: 700; }
+
+/* the alert strip */
+.exception-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 0; margin: 0 0 16px; padding: 10px 16px; border: 1px solid var(--strip-line); border-radius: var(--card-radius); background: var(--strip-bg); box-shadow: var(--shadow-soft); }
+.exception-strip-title { display: flex; align-items: center; gap: 10px; padding-right: 22px; color: var(--strip-ink); font-size: 18px; }
+.exception-strip-title svg { color: var(--danger); }
+.exception-strip-item { display: flex; align-items: center; gap: 12px; flex: 1 1 200px; min-width: 0; padding: 4px 22px; border-left: 1px solid var(--strip-line); color: var(--muted-foreground); }
+.exception-strip-item > span { display: grid; min-width: 0; }
+.exception-strip-item b { color: var(--foreground); font-size: 14px; font-weight: 700; }
+.exception-strip-item em { font-style: normal; color: var(--primary); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.exception-strip-note { flex: 1 1 200px; margin: 0; padding-left: 22px; font-size: 13px; color: var(--muted-foreground); }
+.exception-strip-skeleton { flex: 1 1 300px; padding-left: 22px; }
+.exception-strip-button { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; padding: 8px 16px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); color: var(--foreground); font-size: 14px; font-weight: 700; text-decoration: none; box-shadow: var(--shadow-soft); }
+.exception-strip-button:hover { background: var(--primary-tint); }
+@media (max-width: 760px) {
+  .exception-strip-title { flex: 1 1 100%; padding-right: 0; }
+  .exception-strip-item { flex: 1 1 100%; padding: 4px 0; border-left: 0; }
+  .exception-strip-button { margin-left: 0; }
+}
+
+/* Store Tasks tiles */
+.task-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 12px; }
+@media (max-width: 640px) { .task-tiles { grid-template-columns: 1fr; } }
+.task-tile { --tile-ink: var(--primary); --tile-bg: var(--primary-tint); --tile-bg2: oklch(0.92 0.045 255); position: relative; display: grid; align-content: start; gap: 1px; padding: 14px; border: 1px solid oklch(0.88 0.03 255); border-radius: 14px; background: linear-gradient(160deg, var(--tile-bg), var(--tile-bg2)); overflow: hidden; }
+.task-tile-green { --tile-ink: var(--success); --tile-bg: var(--success-tint); --tile-bg2: oklch(0.93 0.05 155); border-color: oklch(0.88 0.05 155); }
+.task-tile-orange { --tile-ink: oklch(0.55 0.15 55); --tile-bg: oklch(0.97 0.03 70); --tile-bg2: oklch(0.93 0.06 65); border-color: oklch(0.88 0.06 65); }
+.task-tile-label { display: flex; align-items: center; gap: 8px; color: var(--tile-ink); font-size: 14px; font-weight: 700; }
+.task-tile-count { margin-top: 6px; font-size: 30px; line-height: 1.1; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--foreground); }
+.task-tile-tasks, .task-tile-value { margin-top: 6px; font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-tile-sub { font-size: 11px; color: var(--muted-foreground); }
+.task-tile-view { justify-self: end; margin-top: 10px; display: inline-flex; align-items: center; gap: 6px; padding: 6px 16px; border-radius: 999px; background: var(--tile-ink); color: #fff; font-size: 13px; font-weight: 700; text-decoration: none; }
+.task-tile-view:hover { filter: brightness(1.1); }

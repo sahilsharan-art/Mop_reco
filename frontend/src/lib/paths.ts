@@ -31,6 +31,7 @@ export function screenPath(kind: string, filter: Filter, state: ScreenState = {}
 export const summaryTablesPath = (filter: Filter) => `/summary/tables?${params(filter)}`;
 export const summaryByDatePath = (filter: Filter) => `/summary/by-date?${params(filter)}`;
 export const taskTypesPath = (filter: Filter) => `/summary/task-types?${params(filter)}`;
+export const exceptionStripPath = (filter: Filter) => `/summary/exception-strip?${params(filter)}`;
 export const taskStoresPath = (filter: Filter) => `/summary/task-stores?${params(filter)}`;
 export const cmsPath = (filter: Filter) => `/cms?${params(filter)}`;
 export const refundsPath = (filter: Filter) => `/refunds?${params(filter)}`;

@@ -4,7 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { apiQuery, noticesQuery, screenQuery, type Filter } from "../src/lib/api";
 import { makeQueryClient } from "../src/lib/queryClient";
 import {
-  cmsPath, exceptionBillsPath, floatPath, matchingPath, refundsPath, screenPath, summaryTablesPath, taskStoresPath, taskTypesPath,
+  cmsPath, exceptionBillsPath, exceptionStripPath, floatPath, matchingPath, refundsPath, screenPath, summaryTablesPath, taskStoresPath, taskTypesPath,
 } from "../src/lib/paths";
 import { SCREEN_ORDER, prefetchScreen, resumePrefetch, scheduleIdlePrefetch, screenKeyForPath, screenQueries, suspendPrefetch, type ScreenKey } from "../src/lib/prefetch";
 
@@ -14,11 +14,12 @@ const screenKey = (path: string) => JSON.stringify(screenQuery(path).queryKey);
 const apiKey = (path: string) => JSON.stringify(apiQuery<unknown>(path).queryKey);
 
 describe("screenQueries: the first-open queries of each screen, keyed exactly as the screen keys them", () => {
-  it("summary: the matrix, the tables, the task types and the notices (not the collapsed by-date section)", () => {
+  it("summary: the matrix, the tables, the task types, the exception strip and the notices (not the collapsed by-date section)", () => {
     expect(keys("summary")).toEqual([
       screenKey(screenPath("summary", f)),
       apiKey(summaryTablesPath(f)),
       apiKey(taskTypesPath(f)),
+      apiKey(exceptionStripPath(f)),
       JSON.stringify(noticesQuery(f).queryKey),
     ]);
     expect(keys("summary").join("|")).not.toContain("by-date");
@@ -88,7 +89,7 @@ describe("prefetchScreen", () => {
     const qc = makeQueryClient();
     await prefetchScreen(qc, "summary", f);
     const first = urls.length;
-    expect(first).toBe(4);
+    expect(first).toBe(5);
     await prefetchScreen(qc, "summary", f);
     expect(urls.length).toBe(first);
   });
