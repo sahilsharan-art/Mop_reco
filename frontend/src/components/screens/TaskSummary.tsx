@@ -1,9 +1,10 @@
-import { Fragment, useState } from "react";
+import { Fragment } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Minus, Plus } from "lucide-react";
 import { apiQuery, params } from "../../lib/api";
 import { taskTypesPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
+import { useUiSet } from "../../lib/uiState";
 import { Button } from "../ui";
 
 const n0 = (v: unknown) => Number(v ?? 0).toLocaleString("en-IN");
@@ -25,7 +26,8 @@ type StoreRows = {
 export function TaskSummary() {
   const { filter } = useWorkspace();
   const { data } = useQuery(apiQuery<{ rows: TypeRow[] }>(taskTypesPath(filter)));
-  const [open, setOpen] = useState<Record<string, boolean>>({});
+  // the task types a person opened are remembered across visits and a refresh; a remembered type that is not in the data renders nothing
+  const [openTypes, typeSet] = useUiSet("tasks.openTypes");
   if (!data) return <p className="muted">Reading the store tasks…</p>;
   return (
     <section className="section">
@@ -46,7 +48,7 @@ export function TaskSummary() {
         </thead>
         <tbody>
           {data.rows.map((r) => {
-            const isOpen = Boolean(open[r.type]);
+            const isOpen = openTypes.has(r.type);
             return (
               <Fragment key={r.type}>
                 <tr>
@@ -55,7 +57,7 @@ export function TaskSummary() {
                       variant="icon"
                       aria-label={`${isOpen ? "Hide" : "Show"} ${r.label} store by store`}
                       aria-expanded={isOpen}
-                      onClick={() => setOpen({ ...open, [r.type]: !isOpen })}
+                      onClick={() => typeSet.toggle(r.type)}
                     >
                       {isOpen ? <Minus size={14} /> : <Plus size={14} />}
                     </Button>

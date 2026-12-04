@@ -15,14 +15,19 @@ import { Button, Modal } from "../ui";
 import { DataTable } from "../DataTable";
 import { ReviewAction } from "../ReviewAction";
 import { useWorkspace } from "../Workspace";
+import { useUiState, pickAllowed } from "../../lib/uiState";
 import { BulkUpload } from "./BulkUpload";
+// the page tabs; a remembered tab that is not one of these is dropped on read
+const REFUND_TABS = ["refunds", "audit history"];
+
 export function RefundsPage() {
   const { filter } = useWorkspace();
   const qc = useQueryClient();
   const done = () => qc.invalidateQueries();
   const { data } = useSuspenseQuery(screenQuery(refundsPath(filter)));
   const table = data as TableData & { history: Row[] };
-  const [tab, setTab] = useState("refunds");
+  const [storedTab, setTab] = useUiState<string>("refunds.tab", REFUND_TABS[0]);
+  const tab = pickAllowed(storedTab, REFUND_TABS, REFUND_TABS[0]);
   const [bulk, setBulk] = useState<"refunds" | "refund_folder" | null>(null);
   const [create, setCreate] = useState(false);
   const [reverse, setReverse] = useState<Row | null>(null);
@@ -49,7 +54,7 @@ export function RefundsPage() {
         </div>
       </div>
       <div className="segmented">
-        {["refunds", "audit history"].map((t) => (
+        {REFUND_TABS.map((t) => (
           <Button
             key={t}
             variant={tab === t ? "primary" : "secondary"}

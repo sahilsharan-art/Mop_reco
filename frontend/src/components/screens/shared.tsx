@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useUiState } from "../../lib/uiState";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { display, type Row } from "../../lib/api";
 import { label } from "../table-utils";
@@ -86,19 +87,30 @@ export function Grid({
 }
 
 /** A collapsible section whose header always shows its count, and whose body is only built (and fetched) once opened. */
+/**
+ * A section that opens and closes. Two ways to hold its state: the caller passes `open` + `setOpen` (as before), or passes `stateKey` and the section keeps
+ * `open` itself in the remembered UI state (lib/uiState.ts), so it is as the person left it after leaving the screen and after a refresh. A caller that must
+ * also KNOW whether it is open (to read data only when it is) reads the same key with useUiState(stateKey, false). Without `stateKey` nothing changes.
+ */
 export function Collapsible({
   title,
   meta,
   open,
   setOpen,
+  stateKey,
   children,
 }: {
   title: string;
   meta?: string;
-  open: boolean;
-  setOpen: (v: boolean) => void;
+  open?: boolean;
+  setOpen?: (v: boolean) => void;
+  stateKey?: string;
   children: ReactNode;
 }) {
+  // always called (hooks cannot be conditional); the key is only written when a person clicks and `stateKey` is set
+  const [kept, setKept] = useUiState<boolean>(stateKey ?? "collapsible.unkeyed", false);
+  const isOpen = stateKey ? kept : Boolean(open);
+  const toggleTo = stateKey ? setKept : (setOpen ?? (() => {}));
   return (
     <section className="section">
       <div className="section-heading">
@@ -106,11 +118,11 @@ export function Collapsible({
           <h2>{title}</h2>
           {meta ? <p>{meta}</p> : null}
         </div>
-        <Button variant="secondary" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? "Hide" : "Show"}
+        <Button variant="secondary" aria-expanded={isOpen} onClick={() => toggleTo(!isOpen)}>
+          {isOpen ? "Hide" : "Show"}
         </Button>
       </div>
-      {open ? children : null}
+      {isOpen ? children : null}
     </section>
   );
 }

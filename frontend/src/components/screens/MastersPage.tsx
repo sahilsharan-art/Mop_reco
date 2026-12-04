@@ -13,12 +13,16 @@ import { useWorkspace } from "../Workspace";
 import { Button, Modal } from "../ui";
 import { DataTable } from "../DataTable";
 import { ReviewAction } from "../ReviewAction";
+import { useUiState, pickAllowed } from "../../lib/uiState";
 import { MasterModal } from "./MasterModal";
 export function MastersPage() {
   const { bootstrap } = useWorkspace();
   const qc = useQueryClient();
   const done = () => qc.invalidateQueries();
-  const [name, setName] = useState(bootstrap.masters[0]?.key ?? "store");
+  // the chosen master is remembered across visits and a refresh; a master that no longer exists would be a 404 that takes the page down, so it falls back to the first
+  const defaultName = bootstrap.masters[0]?.key ?? "store";
+  const [storedName, setName] = useUiState<string>("masters.name", defaultName);
+  const name = pickAllowed(storedName, bootstrap.masters.map((m) => m.key), defaultName);
   const { data } = useSuspenseQuery(screenQuery(`/masters/${name}`));
   const table = data as TableData;
   const [edit, setEdit] = useState(false);

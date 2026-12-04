@@ -4,6 +4,7 @@ import { CheckCircle2, CircleAlert, Clock, FileUp, Trash2, UploadCloud } from "l
 import { toast } from "sonner";
 import { api, display, money, type Row } from "../../lib/api";
 import { Button, Modal, Pill } from "../ui";
+import { useUiState, pickAllowed } from "../../lib/uiState";
 import { Collapsible, Grid, Pager, type Col } from "./shared";
 import { SpecialUploads } from "./SpecialUploads";
 
@@ -248,11 +249,16 @@ function UploadForm({ sources, months, source, setSource, month, setMonth, done 
 }
 
 /* ------------------------------------------------------------------------------------------------ history */
+const HISTORY_STATUSES = ["", "stored", "deleted"];
 function History({ sources, months, refreshAll }: { sources: Source[]; months: string[]; refreshAll: () => Promise<unknown> }) {
-  const [source, setSource] = useState("");
-  const [month, setMonth] = useState("");
-  const [status, setStatus] = useState("");
-  const [offset, setOffset] = useState(0);
+  // the history filters and page are remembered across visits and a refresh; a remembered choice the selects no longer offer (a source or month gone) falls back to "all"
+  const [storedSource, setSource] = useUiState<string>("uploads.history.source", "");
+  const [storedMonth, setMonth] = useUiState<string>("uploads.history.month", "");
+  const [storedStatus, setStatus] = useUiState<string>("uploads.history.status", "");
+  const [offset, setOffset] = useUiState<number>("uploads.history.offset", 0);
+  const source = pickAllowed(storedSource, ["", ...sources.map((s) => s.key)], "");
+  const month = pickAllowed(storedMonth, ["", ...months], "");
+  const status = pickAllowed(storedStatus, HISTORY_STATUSES, "");
   const [withdraw, setWithdraw] = useState<Row | null>(null);
   const qs = new URLSearchParams({ source_key: source, month, status, offset: String(offset), limit: "25" }).toString();
   const { data } = useQuery({
@@ -383,7 +389,7 @@ type CompareResp = {
 
 function Compare() {
   const qc = useQueryClient();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useUiState<boolean>("uploads.compare.open", false);
   const [detail, setDetail] = useState("");
   const [busy, setBusy] = useState(false);
   const { data } = useQuery({

@@ -21,18 +21,27 @@ import {
 } from "../../lib/api";
 import { matchingPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
+import { useUiState, useResetOnChange, pickAllowed } from "../../lib/uiState";
 import { Button, Modal, Pill } from "../ui";
 import { DataTable } from "../DataTable";
 import { ReviewAction } from "../ReviewAction";
 import { BulkUpload } from "./BulkUpload";
 import { BulkAccept } from "./BulkAccept";
+// the register tabs; a remembered tab that is not one of these is dropped on read
+const MATCHING_TABS = ["bills", "manual register"];
+
 export function MatchingPage() {
   const { filter } = useWorkspace();
   const qc = useQueryClient();
   const refresh = () => qc.invalidateQueries();
-  const [search, setSearch] = useState("");
-  const [offset, setOffset] = useState(0);
-  const [tab, setTab] = useState("bills");
+  // register tab, search text and page are remembered across visits and a refresh; a stored tab that no longer exists falls back to "bills"
+  const [search, setSearch] = useUiState<string>("matching.search", "");
+  const [offset, setOffset] = useUiState<number>("matching.offset", 0);
+  const [storedTab, setTab] = useUiState<string>("matching.tab", MATCHING_TABS[0]);
+  const tab = pickAllowed(storedTab, MATCHING_TABS, MATCHING_TABS[0]);
+  const filterKey = JSON.stringify(filter);
+  // only a CHANGE of the filter, tab or search returns to page 1 (a restored page stays; one changed while away still resets)
+  useResetOnChange(`${filterKey}|${tab}|${search}`, () => setOffset(0), "matching.seenFilter");
   const { data } = useSuspenseQuery(
     screenQuery(matchingPath(filter, { tab, search, offset })),
   );
@@ -64,7 +73,7 @@ export function MatchingPage() {
         </div>
       </div>
       <div className="segmented" role="tablist" aria-label="Matching registers">
-        {["bills", "manual register"].map((t) => (
+        {MATCHING_TABS.map((t) => (
           <Button
             role="tab"
             aria-selected={tab === t}

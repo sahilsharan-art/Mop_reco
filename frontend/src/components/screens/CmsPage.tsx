@@ -15,13 +15,18 @@ import { DataTable } from "../DataTable";
 import type { Level } from "../Drill";
 import { ReviewAction } from "../ReviewAction";
 import { useWorkspace } from "../Workspace";
+import { useUiState, pickAllowed } from "../../lib/uiState";
+// the page tabs; a remembered tab that is not one of these is dropped on read
+const CMS_TABS = ["deposit chain", "override history", "controls", "remarks"];
+
 export function CmsPage() {
   const { filter } = useWorkspace();
   const qc = useQueryClient();
   const done = () => qc.invalidateQueries();
   const { data } = useSuspenseQuery(screenQuery(cmsPath(filter)));
   const table = data as TableData & { overrides: Row[]; controls: Row[] };
-  const [tab, setTab] = useState("deposit chain");
+  const [storedTab, setTab] = useUiState<string>("cms.tab", CMS_TABS[0]);
+  const tab = pickAllowed(storedTab, CMS_TABS, CMS_TABS[0]);
   const [create, setCreate] = useState(false);
   const [reverse, setReverse] = useState<Row | null>(null);
   const rows =
@@ -46,7 +51,7 @@ export function CmsPage() {
         </Button>
       </div>
       <div className="segmented">
-        {["deposit chain", "override history", "controls", "remarks"].map(
+        {CMS_TABS.map(
           (t) => (
             <Button
               key={t}

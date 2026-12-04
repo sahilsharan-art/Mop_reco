@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { screenQuery, params, type TableData } from "../../lib/api";
@@ -6,6 +5,7 @@ import { Button } from "../ui";
 import { Screen } from "../Screen";
 import { DataTable } from "../DataTable";
 import { useWorkspace } from "../Workspace";
+import { useUiState, useResetOnChange, pickAllowed } from "../../lib/uiState";
 import { ExceptionBills, ExceptionTransactions } from "./ExceptionPairing";
 type Tab = "bills" | "transactions" | "register" | "parked";
 const TABS: [Tab, string][] = [
@@ -15,7 +15,9 @@ const TABS: [Tab, string][] = [
   ["parked", "Awaiting Axis"],
 ];
 export function ExceptionsPage() {
-  const [tab, setTab] = useState<Tab>("bills");
+  // the tab is remembered across visits and a refresh; a stored value that is no longer a tab falls back to the first
+  const [storedTab, setTab] = useUiState<Tab>("exceptions.tab", "bills");
+  const tab = pickAllowed(storedTab, TABS.map(([key]) => key), "bills");
   return (
     <>
       <div className="segmented" role="tablist" aria-label="Exception views">
@@ -34,7 +36,9 @@ export function ExceptionsPage() {
 }
 function ParkedTable() {
   const { filter } = useWorkspace();
-  const [offset, setOffset] = useState(0);
+  const [offset, setOffset] = useUiState<number>("exceptions.offset", 0);
+  // only a CHANGE of the filter returns to page 1 (a restored page stays; one changed while away still resets)
+  useResetOnChange(JSON.stringify(filter), () => setOffset(0), "exceptions.seenFilter");
   const { data } = useSuspenseQuery(
     screenQuery(`/parked?${params(filter, { offset })}`),
   );

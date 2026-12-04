@@ -1,10 +1,11 @@
-import { Fragment, useState } from "react";
+import { Fragment } from "react";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { Download, Minus, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { apiQuery, download, display, money, params, type Row, type Summary } from "../../lib/api";
 import { summaryByDatePath, summaryTablesPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
+import { useUiState, useUiSet, useResetOnChange } from "../../lib/uiState";
 import { Button } from "../ui";
 import { Collapsible, Grid, Pager } from "./shared";
 import { useDrill, type Level } from "../Drill";
@@ -242,13 +243,14 @@ const EXPAND_ALL_LIMIT = 31;
 
 function ByDate() {
   const { filter } = useWorkspace();
-  const [open, setOpen] = useState(false);
-  const [expanded, setExpanded] = useState<string[]>([]);
+  // which sections and dates are open is remembered across visits and a refresh; a remembered date that is not in the current data renders nothing
+  const [open] = useUiState<boolean>("summary.section.byDate", false);
+  const [openDates, dateSet] = useUiSet("summary.openDates");
   const { data } = useQuery({ ...apiQuery<{ rows: Row[]; date_check: Row[] }>(summaryByDatePath(filter), open), placeholderData: keepPreviousData });
   const dates = (data?.rows ?? []).filter((r) => r["date"] !== "TOTAL").map((r) => String(r["date"]));
-  const toggle = (d: string) => setExpanded((x) => (x.includes(d) ? x.filter((y) => y !== d) : [...x, d]));
+  const toggle = (d: string) => dateSet.toggle(d);
   return (
-    <Collapsible title="Store-wise sale and cash — by business date" meta={data ? `${n0(dates.length)} business dates` : "Opens onto every store, day by day"} open={open} setOpen={setOpen}>
+    <Collapsible title="Store-wise sale and cash — by business date" meta={data ? `${n0(dates.length)} business dates` : "Opens onto every store, day by day"} stateKey="summary.section.byDate">
       {!data ? (
         <p className="muted">Reading…</p>
       ) : (
@@ -256,11 +258,11 @@ function ByDate() {
           <div className="toolbar-actions">
             <Button
               variant="secondary"
-              onClick={() => (dates.length > EXPAND_ALL_LIMIT ? toast.info(`Expand all is limited to ${EXPAND_ALL_LIMIT} dates; narrow the period or open the dates you need.`) : setExpanded(dates))}
+              onClick={() => (dates.length > EXPAND_ALL_LIMIT ? toast.info(`Expand all is limited to ${EXPAND_ALL_LIMIT} dates; narrow the period or open the dates you need.`) : (dateSet.clear(), dateSet.add(dates)))}
             >
               Expand all
             </Button>
-            <Button variant="secondary" onClick={() => setExpanded([])}>
+            <Button variant="secondary" onClick={() => dateSet.clear()}>
               Collapse all
             </Button>
           </div>
@@ -285,7 +287,7 @@ function ByDate() {
                 {data.rows.map((r) => {
                   const d = String(r["date"]);
                   const total = d === "TOTAL";
-                  const isOpen = expanded.includes(d);
+                  const isOpen = openDates.has(d);
                   return (
                     <Fragment key={d}>
                       <tr className={total ? "strip-total" : ""}>
@@ -366,11 +368,13 @@ function DayRows({ day }: { day: string }) {
 /* ---------------------------------------------------------------- matched bills */
 function Matched() {
   const { filter } = useWorkspace();
-  const [open, setOpen] = useState(false);
-  const [offset, setOffset] = useState(0);
+  const [open] = useUiState<boolean>("summary.section.matched", false);
+  const [offset, setOffset] = useUiState<number>("summary.matched.offset", 0);
+  // only a CHANGE of the filter returns to page 1 (a restored page stays; a filter changed while away still resets it)
+  useResetOnChange(JSON.stringify(filter), () => setOffset(0), "summary.seenFilter");
   const { data } = useQuery({ ...apiQuery<{ rows: Row[]; total: number }>(`/summary/matched?${params(filter, { offset, limit: 50 })}`, open), placeholderData: keepPreviousData });
   return (
-    <Collapsible title="Matched bills" meta={data ? `${n0(data.total)} matched bill lines` : "Bills closed by the system or by a person, with the transaction that paid them"} open={open} setOpen={setOpen}>
+    <Collapsible title="Matched bills" meta={data ? `${n0(data.total)} matched bill lines` : "Bills closed by the system or by a person, with the transaction that paid them"} stateKey="summary.section.matched">
       <div className="toolbar-actions">
         <Button variant="secondary" onClick={() => download(`/summary/matched/export?${params(filter)}`).catch((e) => toast.error(String(e.message ?? e)))}>
           <Download size={15} />
@@ -408,7 +412,7 @@ function Matched() {
 /* ---------------------------------------------------------------- the controls, in full, and the run's data notes */
 function DataNotes({ data }: { data: Summary }) {
   const { filter } = useWorkspace();
-  const [open, setOpen] = useState(false);
+  const [open] = useUiState<boolean>("summary.section.dataNotes", false);
   const { data: c } = useQuery(apiQuery<Controls>(`/summary/controls?${params(filter)}`, open));
   const matrixControls = (Array.isArray(data.matrix["controls"]) ? data.matrix["controls"] : []) as unknown[][];
   const matrixFailed = matrixControls.filter((x) => Array.isArray(x) && x[1] === false);
@@ -421,7 +425,7 @@ function DataNotes({ data }: { data: Summary }) {
           <b>Particulars-matrix control does not hold:</b> {String(x[0])} — {String(x[2])}
         </div>
       ))}
-      <Collapsible title={failing ? `Data notes — ${failing} control${failing === 1 ? "" : "s"} failing` : "Data notes"} meta="The controls in full, and what the run noted about its own data" open={open} setOpen={setOpen}>
+      <Collapsible title={failing ? `Data notes — ${failing} control${failing === 1 ? "" : "s"} failing` : "Data notes"} meta="The controls in full, and what the run noted about its own data" stateKey="summary.section.dataNotes">
         {!c ? (
           <p className="muted">Reading…</p>
         ) : (

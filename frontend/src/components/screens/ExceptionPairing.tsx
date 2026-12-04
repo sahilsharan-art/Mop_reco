@@ -1,10 +1,11 @@
-import { useDeferredValue, useEffect, useState } from "react";
+import { useDeferredValue, useState } from "react";
 import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { Download, MessageSquare, Sparkles, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiQuery, download, display, money, params, type Row } from "../../lib/api";
 import { EXCEPTIONS_DEFAULT_SORT, exceptionBillsPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
+import { useUiState, useResetOnChange, pickAllowed } from "../../lib/uiState";
 import { useDrill } from "../Drill";
 import { Button, Modal, Pill } from "../ui";
 import { RecordModal } from "./RecordModal";
@@ -22,6 +23,20 @@ const STATUS_LABEL: [string, string][] = [
   ["all", "All, including closed"],
 ];
 const SORTS = [EXCEPTIONS_DEFAULT_SORT, "Amount (low to high)", "Date (oldest first)", "Date (newest first)", "Store"];
+const STATUS_KEYS = STATUS_LABEL.map(([k]) => k);
+
+/** The status / sort choice of one Exceptions table, remembered across visits (`exceptions.<table>.status|sort`). A remembered value that the selects no longer offer
+ * falls back to the default, so a stale choice can never send an unknown filter to the server. */
+function useTableChoice(table: "bills" | "txns") {
+  const [storedStatus, setStatus] = useUiState<string>(`exceptions.${table}.status`, "");
+  const [storedSort, setSort] = useUiState<string>(`exceptions.${table}.sort`, EXCEPTIONS_DEFAULT_SORT);
+  return {
+    status: pickAllowed(storedStatus, STATUS_KEYS, ""),
+    setStatus,
+    sort: pickAllowed(storedSort, SORTS, EXCEPTIONS_DEFAULT_SORT),
+    setSort,
+  };
+}
 
 type Pairing = {
   bills: number;
@@ -86,9 +101,8 @@ export function ExceptionBills() {
   const drill = useDrill();
   const runId = useRunId();
   const qc = useQueryClient();
-  const [status, setStatus] = useState("");
-  const [sort, setSort] = useState(EXCEPTIONS_DEFAULT_SORT);
-  const [offset, setOffset] = useState(0);
+  const { status, setStatus, sort, setSort } = useTableChoice("bills");
+  const [offset, setOffset] = useUiState<number>("exceptions.bills.offset", 0);
   const [edits, setEdits] = useState<Record<string, { t1?: string; t2?: string }>>({});
   const [busyKey, setBusyKey] = useState("");
   const [shared, setShared] = useState<Row | null>(null);
@@ -96,12 +110,13 @@ export function ExceptionBills() {
   const [remark, setRemark] = useState<Row | null>(null);
   const [accept, setAccept] = useState(false);
   const [upload, setUpload] = useState(false);
-  const [secondOpen, setSecondOpen] = useState(false);
+  const [secondOpen, setSecondOpen] = useUiState<boolean>("exceptions.bills.secondOpen", false);
   const filterKey = JSON.stringify(filter);
-  useEffect(() => {
+  // only a CHANGE of the filter, status or sort returns to page 1 (a restored page stays; one changed while away still resets)
+  useResetOnChange(`${filterKey}|${status}|${sort}`, () => {
     setOffset(0);
     setEdits({});
-  }, [filterKey, status, sort]);
+  }, "exceptions.bills.seenFilter");
   const path = exceptionBillsPath(filter, { status, sort, offset });
   const deferred = useDeferredValue(path);
   const { data, isPending, error } = useQuery({ ...apiQuery<BillsResp>(deferred), placeholderData: keepPreviousData });
@@ -354,18 +369,17 @@ export function ExceptionTransactions() {
   const drill = useDrill();
   const runId = useRunId();
   const qc = useQueryClient();
-  const [status, setStatus] = useState("");
-  const [sort, setSort] = useState(EXCEPTIONS_DEFAULT_SORT);
-  const [offset, setOffset] = useState(0);
+  const { status, setStatus, sort, setSort } = useTableChoice("txns");
+  const [offset, setOffset] = useUiState<number>("exceptions.txns.offset", 0);
   const [bill, setBill] = useState<Record<string, string>>({});
   const [busyKey, setBusyKey] = useState("");
   const [remark, setRemark] = useState<Row | null>(null);
   const [upload, setUpload] = useState(false);
   const filterKey = JSON.stringify(filter);
-  useEffect(() => {
+  useResetOnChange(`${filterKey}|${status}|${sort}`, () => {
     setOffset(0);
     setBill({});
-  }, [filterKey, status, sort]);
+  }, "exceptions.txns.seenFilter");
   const path = `/exceptions/transactions?${params(filter, { status, sort, offset, limit: 50 })}`;
   const deferred = useDeferredValue(path);
   const { data, isPending, error } = useQuery({ ...apiQuery<TxnsResp>(deferred), placeholderData: keepPreviousData });

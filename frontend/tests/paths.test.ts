@@ -82,11 +82,11 @@ describe("one definition: the screens call the shared builders instead of inlini
     expect(EXCEPTIONS_DEFAULT_SORT).toBe("Amount (high to low)");
     expect(FLOAT_DEFAULT_VIEW).toBe("unremarked");
     const pairing = source("components/screens/ExceptionPairing.tsx");
-    expect(pairing).toContain("useState(EXCEPTIONS_DEFAULT_SORT)");
+    expect(pairing).toContain("`exceptions.${table}.sort`, EXCEPTIONS_DEFAULT_SORT)");
     expect(pairing).not.toContain("useState(SORTS[0])");
     expect(pairing).toContain("const SORTS = [EXCEPTIONS_DEFAULT_SORT");
-    expect(source("components/screens/FloatPage.tsx")).toContain("useState(FLOAT_DEFAULT_VIEW)");
-    expect(source("components/screens/MatchingPage.tsx")).toContain('useState("bills")');
+    expect(source("components/screens/FloatPage.tsx")).toContain('"float.view", FLOAT_DEFAULT_VIEW)');
+    expect(source("components/screens/MatchingPage.tsx")).toContain('const MATCHING_TABS = ["bills", "manual register"]');
   });
   it("no screen still inlines a prefetched path", () => {
     const inline: [string, string][] = [

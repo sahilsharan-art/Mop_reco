@@ -1,10 +1,11 @@
-import { useDeferredValue, useEffect, useState } from "react";
+import { useDeferredValue, useState } from "react";
 import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { AlertTriangle, Download, UploadCloud, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiQuery, download, display, money, params, type Row } from "../../lib/api";
 import { FLOAT_DEFAULT_VIEW, floatPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
+import { useUiState, useResetOnChange, pickAllowed } from "../../lib/uiState";
 import { useDrill } from "../Drill";
 import { Button, Modal, Pill } from "../ui";
 import { Collapsible, Grid, Pager, type Col } from "./shared";
@@ -38,14 +39,17 @@ const when = (v: unknown) => (typeof v === "string" && v ? display(v) : "—");
 export function FloatPage() {
   const { filter } = useWorkspace();
   const qc = useQueryClient();
-  const [view, setView] = useState(FLOAT_DEFAULT_VIEW);
-  const [offset, setOffset] = useState(0);
+  // what the person chose is remembered across visits and a refresh; a stored view that is no longer offered falls back to the default
+  const [storedView, setView] = useUiState<string>("float.view", FLOAT_DEFAULT_VIEW);
+  const view = pickAllowed(storedView, VIEWS.map(([key]) => key), FLOAT_DEFAULT_VIEW);
+  const [offset, setOffset] = useUiState<number>("float.offset", 0);
   const [picked, setPicked] = useState<Row | null>(null);
   const [upload, setUpload] = useState(false);
-  const [negOpen, setNegOpen] = useState(false);
-  const [dqOpen, setDqOpen] = useState(false);
+  const [negOpen, setNegOpen] = useUiState<boolean>("float.negOpen", false);
+  const [dqOpen, setDqOpen] = useUiState<boolean>("float.dqOpen", false);
   const filterKey = JSON.stringify(filter);
-  useEffect(() => setOffset(0), [filterKey, view]);
+  // only a CHANGE of the filter or the view returns to page 1: a restored page stays, one changed while the screen was away still resets
+  useResetOnChange(`${filterKey}|${view}`, () => setOffset(0), "float.seenFilter");
   const path = floatPath(filter, { view, offset });
   const deferred = useDeferredValue(path);
   const { data, isPending, error } = useQuery({ ...apiQuery<FloatResp>(deferred), placeholderData: keepPreviousData });
