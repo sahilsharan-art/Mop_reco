@@ -38,18 +38,22 @@ def run_dates(run) -> tuple:
     return (date.fromisoformat(dates[0]), date.fromisoformat(dates[-1])) if dates else (None, None)
 
 
-def _readiness(config, run_id: int, first: date, last: date):
-    """Which months after the run hold which sources - listed from the warehouse and the source folders, cached two minutes (it opens a new file once)."""
-    key = (run_id, first, last)
+def _readiness(config, run_id: int, first: date, last: date, epoch: int = 0):
+    """Which months after the run hold which sources - listed from the warehouse and the source folders, cached two minutes (it opens a new file once).
+    `epoch` is the API's write epoch (DataVersion.epoch): any successful write makes a new key, so a change a person has just made is never answered
+    from a probe taken before it; the two minutes remain the upper bound for changes made outside the API."""
+    key = (run_id, first, last, epoch)
     hit = _readiness_cache.get(key)
     if hit and time.monotonic() - hit[0] < _READINESS_TTL:
         return hit[1]
     value = rc.readiness_for_run(config, first, last)
+    for old in [k for k in _readiness_cache if k[:3] == key[:3] and k != key]:        # older epochs of the same run are dead keys
+        del _readiness_cache[old]
     _readiness_cache[key] = (time.monotonic(), value)
     return value
 
 
-def build(session, run, date_from: date, date_to: date, store: str | None, config) -> list:
+def build(session, run, date_from: date, date_to: date, store: str | None, config, epoch: int = 0) -> list:
     out: list = []
     notes = _notes(run)
     first, last = run_dates(run)
@@ -74,7 +78,7 @@ def build(session, run, date_from: date, date_to: date, store: str | None, confi
         try:
             statuses = None
             try:
-                statuses = _readiness(config, run.id, first, last)
+                statuses = _readiness(config, run.id, first, last, epoch)
             except Exception:  # noqa: BLE001
                 LOG.warning("month readiness check failed", exc_info=True)
             message = rc.period_message(run.id, first, last, date_from, date_to, statuses)

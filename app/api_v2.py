@@ -247,7 +247,6 @@ def create_app(session_factory=None, config=None, origin=None):
         active, newest = s.query(func.count(ManualMatch.id), func.max(ManualMatch.id)).filter(ManualMatch.lifecycle == 'active').one()
         return int(active or 0), int(newest or 0), int(s.query(func.max(ManualMatch.id)).scalar() or 0)
 
-    notice_cache = {}
 
     # CLAUDE.md 6.49: one version, one single-flight cache (api_v2_cache). Every successful write through this API raises the epoch.
     data_version = DataVersion(match_state)
@@ -352,19 +351,9 @@ def create_app(session_factory=None, config=None, origin=None):
     def _notices(s, p):
         """The warnings the Streamlit dashboard showed on every page: cut-off POS file, parked Axis, unreconciled months, failed controls, MISMATCH."""
         run, lo, hi, st = p
-        # one minute per (run, period, store, manual-match state): the MISMATCH controls cost about 2 s to compute and every screen asks
-        key = (run.id, lo, hi, st, match_state(s))
-        now = time.monotonic()
-        with sheet_lock:
-            hit = notice_cache.get(key)
-            if hit and now - hit[0] < 60:
-                return hit[1]
-        result = {'run_id': run.id, 'notices': notices.build(s, s.get(Run, run.id), lo, hi, st, cfg())}
-        with sheet_lock:
-            while len(notice_cache) >= 12:
-                notice_cache.pop(min(notice_cache, key=lambda k: notice_cache[k][0]))
-            notice_cache[key] = (now, result)
-        return result
+        # The response cache around this (run id, query string, data version) replaces the old 60 s notice_cache: an inner cache that is not tied
+        # to the version would hand a pre-write list back to be stored for 15 minutes. The month-readiness probe is tied to the epoch below.
+        return {'run_id': run.id, 'notices': notices.build(s, s.get(Run, run.id), lo, hi, st, cfg(), epoch=data_version.epoch)}
 
     def sheet(s, p):
         """The store-day sheet. Cash and Float page through it and Summary groups it: it is built once per (run, period, store, manual-match state)

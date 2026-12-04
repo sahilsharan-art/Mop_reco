@@ -227,20 +227,32 @@ def test_bump_clears_the_memo_so_the_next_read_sees_a_write(setup):
     assert after != before and len(calls) == 2                  # no clock advance: the bump alone forced the recompute
 
 
-def test_a_bump_during_the_computation_is_not_memoised_over(setup):
+def test_a_bump_during_the_computation_is_not_stored_as_the_memo(setup):
+    """STORE guard (`if self.epoch == epoch` before `self._memo = ...`): a value computed while a write landed may already be stale, so it must
+    not be kept at all. The read guard cannot mask this test: it inspects the memo itself."""
     c, f = setup
-    clock = FakeClock()
     holder = {}
 
     def match_state(s):
         holder['v'].bump()                                      # a write lands while the version is being computed
         return (0, 0, 0)
-    version = DataVersion(match_state, clock=clock, memo_seconds=2.0)
+    version = DataVersion(match_state, clock=FakeClock(), memo_seconds=2.0)
     holder['v'] = version
     with f() as s:
-        stale = version.current(s)
-        fresh = version.current(s)                              # must not be served the memo of the pre-bump computation
-    assert stale != fresh
+        version.current(s)
+    assert version._memo is None                                # without the store guard this holds (now, 0, <stale version>)
+
+
+def test_a_memo_from_an_older_epoch_is_never_served(setup):
+    """READ guard (`memo[1] == epoch`): even a memo that is still inside its 2 s life is refused once the epoch has moved on. The epoch is moved
+    directly (not through bump(), which would clear the memo) so only the read guard stands between the stale memo and the caller."""
+    version, clock, calls, f = _memo_version(setup)
+    with f() as s:
+        old = version.current(s)
+        version.epoch += 1                                      # no clock advance, memo untouched
+        assert version._memo is not None and version._memo[2] == old
+        assert version.current(s) != old
+    assert len(calls) == 2
 
 
 def test_memo_seconds_zero_never_memoises(setup):
@@ -342,21 +354,27 @@ def test_a_refund_changes_the_version(setup):
 
 
 def test_a_new_completed_run_changes_the_version_and_drops_old_entries(setup, monkeypatch):
+    """The SAME query string before and after (an explicit run_id=1, so the resolved run and so the key are unchanged): only the data version can
+    stop the entry stored before the new run being served after it. The app's own (memoised) version is read through an injected clock."""
     c, f = setup
     login(c)
-    version = _unmemoed(c)
+    clock = FakeClock()
+    c.app.state.data_version._clock = clock
     calls = _counting(monkeypatch, store_task_summary, 'summary_frame')
-    with f() as s:
-        before = version.current(s)
-    c.get('/api/mop/summary/task-stores')
-    c.get('/api/mop/summary/task-stores')
-    assert len(calls) == 1
+    url = '/api/mop/summary/task-stores?run_id=1'
+    c.get(url)
+    c.get(url)
+    assert len(calls) == 1                                           # stored, then served
     with f() as s:
         s.add(Run(id=2, started_at=datetime(2026, 1, 2), finished_at=datetime(2026, 1, 2),
                   business_dates=json.dumps(['2026-01-01']), status='completed'))
         s.commit()
-        assert version.current(s) != before
-    c.get('/api/mop/summary/task-stores?run_id=1')                   # the same filters, but the old entry must not be served
+    c.get(url)
+    assert len(calls) == 1                                           # inside the 2 s memo the new run is not yet seen (the documented bound)
+    clock.now += 3.0                                                 # past the memo
+    c.get(url)
+    assert len(calls) == 2                                           # the old entry is NOT served: the version moved with the new run
+    c.get(url)
     assert len(calls) == 2
 
 
@@ -551,3 +569,35 @@ def test_a_drill_error_is_never_cached(world, path, status):
     assert len(cache) == 0
     assert c.get('/api/mop' + path).status_code == status
     assert len(cache) == 0
+
+
+# ------------------------------------------------------------------------------------------------ /notices follows the version
+
+def test_notices_reflect_a_change_in_the_source_folders_after_any_successful_write(setup, monkeypatch):
+    """The month-readiness probe (what the source folders hold) has its own 120 s cache and /notices used to have a 60 s one: a write bumped the
+    epoch, the outer cache missed, and the inner ones handed back the pre-change list to be stored for 15 minutes."""
+    import api_v2_notices
+    from datetime import date
+    from mop_reco import run_coverage as rc
+    c, f = setup
+    h = login(c)
+    api_v2_notices._readiness_cache.clear()                          # module-level and shared by every app a test builds (each starts at epoch 0)
+    on_disk = {'files': {'pos_bill_wise': {date(2026, 2, 3)}}}
+    probes = []
+
+    def probe(config, a, b):
+        probes.append(1)
+        return rc.month_statuses({k: set(v) for k, v in on_disk['files'].items()}, a, b)
+    monkeypatch.setattr(rc, 'readiness_for_run', probe)
+
+    def february():
+        body = c.get('/api/mop/notices').json()
+        return [n['text'] for n in body['notices'] if n['key'] == 'month_2026_02']
+
+    before = february()
+    assert before and february() == before and len(probes) == 1      # warm: probed once, then served
+    on_disk['files']['paytm_settlement'] = {date(2026, 2, 3)}        # a file is dropped straight into a source folder
+    assert february() == before                                      # no write yet: the cached list stands (the documented TTL bound)
+    assert c.post('/api/mop/tasks/1', headers=h, json={'action': 'remark', 'text': 'Any successful write'}).status_code == 200
+    after = february()
+    assert after != before and len(probes) == 2                      # the next /notices re-probed the folders and shows the new file
