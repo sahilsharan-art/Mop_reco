@@ -3,7 +3,7 @@ import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-quer
 import { Download, MessageSquare, Sparkles, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiQuery, download, display, money, params, type Row } from "../../lib/api";
-import { exceptionBillsPath } from "../../lib/paths";
+import { EXCEPTIONS_DEFAULT_SORT, exceptionBillsPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { useDrill } from "../Drill";
 import { Button, Modal, Pill } from "../ui";
@@ -21,7 +21,7 @@ const STATUS_LABEL: [string, string][] = [
   ["auto_resolved", "Auto-resolved"],
   ["all", "All, including closed"],
 ];
-const SORTS = ["Amount (high to low)", "Amount (low to high)", "Date (oldest first)", "Date (newest first)", "Store"];
+const SORTS = [EXCEPTIONS_DEFAULT_SORT, "Amount (low to high)", "Date (oldest first)", "Date (newest first)", "Store"];
 
 type Pairing = {
   bills: number;
@@ -87,7 +87,7 @@ export function ExceptionBills() {
   const runId = useRunId();
   const qc = useQueryClient();
   const [status, setStatus] = useState("");
-  const [sort, setSort] = useState(SORTS[0]);
+  const [sort, setSort] = useState(EXCEPTIONS_DEFAULT_SORT);
   const [offset, setOffset] = useState(0);
   const [edits, setEdits] = useState<Record<string, { t1?: string; t2?: string }>>({});
   const [busyKey, setBusyKey] = useState("");
@@ -355,7 +355,7 @@ export function ExceptionTransactions() {
   const runId = useRunId();
   const qc = useQueryClient();
   const [status, setStatus] = useState("");
-  const [sort, setSort] = useState(SORTS[0]);
+  const [sort, setSort] = useState(EXCEPTIONS_DEFAULT_SORT);
   const [offset, setOffset] = useState(0);
   const [bill, setBill] = useState<Record<string, string>>({});
   const [busyKey, setBusyKey] = useState("");

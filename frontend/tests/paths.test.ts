@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { params, type Filter } from "../src/lib/api";
 import {
-  cmsPath, exceptionBillsPath, floatPath, matchingPath, refundsPath, screenPath, summaryByDatePath, summaryTablesPath, taskStoresPath, taskTypesPath,
+  EXCEPTIONS_DEFAULT_SORT, FLOAT_DEFAULT_VIEW, cmsPath, exceptionBillsPath, floatPath, matchingPath, refundsPath, screenPath, summaryByDatePath, summaryTablesPath, taskStoresPath, taskTypesPath,
 } from "../src/lib/paths";
 
 const f: Filter = { run_id: "7", date_from: "2026-04-01", date_to: "2026-11-24", store: "", region: "", cluster: "" };
@@ -78,6 +78,16 @@ describe("one definition: the screens call the shared builders instead of inlini
       for (const n of names) expect(text).toContain(n);
     });
   }
+  it("each screen opens on the default the prefetch assumes", () => {
+    expect(EXCEPTIONS_DEFAULT_SORT).toBe("Amount (high to low)");
+    expect(FLOAT_DEFAULT_VIEW).toBe("unremarked");
+    const pairing = source("components/screens/ExceptionPairing.tsx");
+    expect(pairing).toContain("useState(EXCEPTIONS_DEFAULT_SORT)");
+    expect(pairing).not.toContain("useState(SORTS[0])");
+    expect(pairing).toContain("const SORTS = [EXCEPTIONS_DEFAULT_SORT");
+    expect(source("components/screens/FloatPage.tsx")).toContain("useState(FLOAT_DEFAULT_VIEW)");
+    expect(source("components/screens/MatchingPage.tsx")).toContain('useState("bills")');
+  });
   it("no screen still inlines a prefetched path", () => {
     const inline: [string, string][] = [
       ["components/screens/SummaryTables.tsx", "`/summary/tables?"],

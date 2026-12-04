@@ -4,9 +4,9 @@ import { QueryClient } from "@tanstack/react-query";
 import { apiQuery, noticesQuery, screenQuery, type Filter } from "../src/lib/api";
 import { makeQueryClient } from "../src/lib/queryClient";
 import {
-  cmsPath, exceptionBillsPath, floatPath, matchingPath, refundsPath, screenPath, summaryByDatePath, summaryTablesPath, taskStoresPath, taskTypesPath,
+  cmsPath, exceptionBillsPath, floatPath, matchingPath, refundsPath, screenPath, summaryTablesPath, taskStoresPath, taskTypesPath,
 } from "../src/lib/paths";
-import { SCREEN_ORDER, prefetchScreen, scheduleIdlePrefetch, screenKeyForPath, screenQueries, type ScreenKey } from "../src/lib/prefetch";
+import { SCREEN_ORDER, prefetchScreen, resumePrefetch, scheduleIdlePrefetch, screenKeyForPath, screenQueries, suspendPrefetch, type ScreenKey } from "../src/lib/prefetch";
 
 const f: Filter = { run_id: "7", date_from: "2026-04-01", date_to: "2026-11-24", store: "", region: "", cluster: "" };
 const keys = (screen: ScreenKey, filter = f) => screenQueries(screen, filter).map((q) => JSON.stringify(q.queryKey));
@@ -14,13 +14,14 @@ const screenKey = (path: string) => JSON.stringify(screenQuery(path).queryKey);
 const apiKey = (path: string) => JSON.stringify(apiQuery<unknown>(path).queryKey);
 
 describe("screenQueries: the first-open queries of each screen, keyed exactly as the screen keys them", () => {
-  it("summary: the matrix, the two sections and the notices", () => {
+  it("summary: the matrix, the tables, the task types and the notices (not the collapsed by-date section)", () => {
     expect(keys("summary")).toEqual([
       screenKey(screenPath("summary", f)),
       apiKey(summaryTablesPath(f)),
-      apiKey(summaryByDatePath(f)),
+      apiKey(taskTypesPath(f)),
       JSON.stringify(noticesQuery(f).queryKey),
     ]);
+    expect(keys("summary").join("|")).not.toContain("by-date");
   });
   it("tasks: the register page 0, the type table and the store-wise summary", () => {
     expect(keys("tasks")).toEqual([screenKey(screenPath("tasks", f)), apiKey(taskTypesPath(f)), apiKey(taskStoresPath(f))]);
@@ -108,13 +109,34 @@ describe("prefetchScreen", () => {
     globalThis.fetch = (async () => {
       throw new TypeError("network down");
     }) as typeof fetch;
-    await prefetchScreen(makeQueryClient(), "summary", f);
+    const r = await prefetchScreen(makeQueryClient(), "summary", f);
+    expect(r.unauthorized).toBe(false);
+  });
+  it("reports unauthorized when a request answers 401, and not for other failures", async () => {
+    expect((await prefetchScreen(makeQueryClient(), "cash", f)).unauthorized).toBe(false);
+    globalThis.fetch = (async () => new Response(JSON.stringify({ detail: "no" }), { status: 401 })) as typeof fetch;
+    expect((await prefetchScreen(makeQueryClient(), "cash", f)).unauthorized).toBe(true);
+    globalThis.fetch = (async () => new Response(JSON.stringify({ detail: "x" }), { status: 500 })) as typeof fetch;
+    expect((await prefetchScreen(makeQueryClient(), "cash", f)).unauthorized).toBe(false);
+  });
+  it("does nothing while suspended (sign-out) and works again after resume", async () => {
+    suspendPrefetch();
+    try {
+      const r = await prefetchScreen(makeQueryClient(), "summary", f);
+      expect(urls.length).toBe(0);
+      expect(r.unauthorized).toBe(false);
+    } finally {
+      resumePrefetch();
+    }
+    await prefetchScreen(makeQueryClient(), "cash", f);
+    expect(urls.length).toBe(1);
   });
 });
 
 describe("scheduleIdlePrefetch", () => {
   /** A hand-driven clock and idle queue, so nothing here waits for real time. */
-  function harness(over: { saveData?: boolean; slow?: boolean } = {}) {
+  function harness(over: { saveData?: boolean; slow?: boolean; unauthorizedOn?: ScreenKey } = {}) {
+    const clock = { now: 0, busy: false };
     const timers: { cb: () => void; ms: number; live: boolean }[] = [];
     const idle: { cb: () => void; live: boolean }[] = [];
     const started: ScreenKey[] = [];
@@ -137,14 +159,18 @@ describe("scheduleIdlePrefetch", () => {
         };
       },
       saveData: () => over.saveData ?? false,
+      isBusy: () => clock.busy,
+      now: () => clock.now,
+      retryMs: 1000,
+      giveUpMs: 60_000,
       prefetch: (_qc: QueryClient, screen: ScreenKey, _filter: Filter) => {
         started.push(screen);
         inFlight++;
         maxInFlight = Math.max(maxInFlight, inFlight);
-        return new Promise<void>((resolve) => {
+        return new Promise<{ unauthorized: boolean }>((resolve) => {
           const done = () => {
             inFlight--;
-            resolve();
+            resolve({ unauthorized: over.unauthorizedOn === screen });
           };
           if (over.slow) finishers.push(done);
           else done();
@@ -167,7 +193,7 @@ describe("scheduleIdlePrefetch", () => {
       return !!t;
     };
     const tick = () => new Promise((r) => setTimeout(r, 0));
-    return { env, timers, idle, started, fireTimers, fireIdle, tick, finishers, maxInFlight: () => maxInFlight };
+    return { env, clock, timers, idle, started, fireTimers, fireIdle, tick, finishers, maxInFlight: () => maxInFlight };
   }
   const qc = new QueryClient();
 
@@ -245,6 +271,84 @@ describe("scheduleIdlePrefetch", () => {
     expect(h2.started.length).toBe(1);
   });
 
+  it("does not start while other queries are fetching, retries every second, and starts once idle", async () => {
+    const h = harness();
+    h.clock.busy = true;
+    scheduleIdlePrefetch(qc, "summary", f, h.env);
+    h.fireTimers(); // the 2 s delay
+    expect(h.fireIdle()).toBe(true); // the idle slot arrives, but the app is busy
+    expect(h.started).toEqual([]);
+    expect(h.timers.filter((t) => t.live).map((t) => t.ms)).toEqual([1000]); // a plain retry timer, no idle request yet
+    expect(h.idle.some((t) => t.live)).toBe(false);
+    for (let i = 0; i < 3; i++) {
+      h.clock.now += 1000;
+      h.fireTimers();
+      h.fireIdle();
+      expect(h.started).toEqual([]);
+    }
+    h.clock.busy = false;
+    h.clock.now += 1000;
+    h.fireTimers();
+    h.fireIdle();
+    await h.tick();
+    expect(h.started).toEqual(["tasks"]);
+  });
+
+  it("gives up quietly after 60 seconds of waiting", () => {
+    const h = harness();
+    h.clock.busy = true;
+    scheduleIdlePrefetch(qc, "summary", f, h.env);
+    h.fireTimers();
+    h.fireIdle();
+    for (let i = 0; i < 70; i++) {
+      h.clock.now += 1000;
+      h.fireTimers();
+      h.fireIdle();
+    }
+    expect(h.started).toEqual([]);
+    expect(h.timers.some((t) => t.live)).toBe(false);
+    expect(h.idle.some((t) => t.live)).toBe(false);
+  });
+
+  it("checks busy before every step, and the wait budget starts again for each step", async () => {
+    const h = harness();
+    scheduleIdlePrefetch(qc, "summary", f, h.env);
+    h.fireTimers();
+    h.fireIdle();
+    await h.tick();
+    expect(h.started.length).toBe(1);
+    h.clock.busy = true; // the visible page starts a request between two steps
+    h.fireIdle();
+    expect(h.started.length).toBe(1);
+    h.clock.busy = false;
+    h.clock.now += 1000;
+    h.fireTimers();
+    h.fireIdle();
+    await h.tick();
+    expect(h.started.length).toBe(2);
+  });
+
+  it("stops the whole queue as soon as a step reports unauthorized", async () => {
+    const h = harness({ unauthorizedOn: "tasks" });
+    scheduleIdlePrefetch(qc, "summary", f, h.env);
+    h.fireTimers();
+    while (h.fireIdle()) await h.tick();
+    expect(h.started).toEqual(["tasks"]);
+  });
+
+  it("starts nothing while prefetching is suspended", () => {
+    const h = harness();
+    scheduleIdlePrefetch(qc, "summary", f, h.env);
+    h.fireTimers();
+    suspendPrefetch();
+    try {
+      h.fireIdle();
+      expect(h.started).toEqual([]);
+    } finally {
+      resumePrefetch();
+    }
+  });
+
   it("does nothing at all when the connection asks to save data", () => {
     const h = harness({ saveData: true });
     const cancel = scheduleIdlePrefetch(qc, "summary", f, h.env);
@@ -264,6 +368,11 @@ describe("Workspace wiring (source check)", () => {
   });
   it("the idle prefetch is armed by an effect that cancels on cleanup", () => {
     expect(text).toContain("scheduleIdlePrefetch(");
+  });
+  it("sign-out suspends prefetching first, and a failed sign-out or a fresh mount resumes it", () => {
+    expect(text).toContain("suspendPrefetch()");
+    expect(text).toContain("resumePrefetch()");
+    expect(text.indexOf("suspendPrefetch()")).toBeLessThan(text.indexOf("qc.clear()"));
   });
   it("route preloading stays off", () => {
     expect(text).not.toContain("preload=");

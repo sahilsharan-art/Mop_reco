@@ -3,7 +3,7 @@ import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-quer
 import { AlertTriangle, Download, UploadCloud, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiQuery, download, display, money, params, type Row } from "../../lib/api";
-import { floatPath } from "../../lib/paths";
+import { FLOAT_DEFAULT_VIEW, floatPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { useDrill } from "../Drill";
 import { Button, Modal, Pill } from "../ui";
@@ -38,7 +38,7 @@ const when = (v: unknown) => (typeof v === "string" && v ? display(v) : "—");
 export function FloatPage() {
   const { filter } = useWorkspace();
   const qc = useQueryClient();
-  const [view, setView] = useState("unremarked");
+  const [view, setView] = useState(FLOAT_DEFAULT_VIEW);
   const [offset, setOffset] = useState(0);
   const [picked, setPicked] = useState<Row | null>(null);
   const [upload, setUpload] = useState(false);

@@ -31,7 +31,7 @@ import { PasswordDialog } from "./screens/PasswordDialog";
 import { setUnit, useUnit } from "../lib/unit";
 import { useDataVersionWatcher } from "../lib/dataVersion";
 import { clearPersistedCache } from "../lib/queryPersist";
-import { prefetchScreen, scheduleIdlePrefetch, screenKeyForPath } from "../lib/prefetch";
+import { prefetchScreen, resumePrefetch, scheduleIdlePrefetch, screenKeyForPath, suspendPrefetch } from "../lib/prefetch";
 import { DrillProvider } from "./Drill";
 import { Button, Pill } from "./ui";
 import { toast } from "sonner";
@@ -134,8 +134,13 @@ export function Workspace() {
   // When the app has been showing a screen for a while, quietly warm the others (one at a time, idle only). A new filter or screen cancels and re-arms it.
   const currentScreen = screenKeyForPath(path);
   useEffect(() => scheduleIdlePrefetch(qc, currentScreen, filter), [qc, currentScreen, filter]);
+  // a workspace that mounts is signed in: prefetching is allowed (sign-out suspends it)
+  useEffect(() => {
+    resumePrefetch();
+  }, []);
   async function signOut() {
     setBusy(true);
+    suspendPrefetch();
     // Figures are dropped first, so a failed logout request never leaves them behind on a shared PC; we only leave the workspace once the server confirms.
     clearPersistedCache();
     qc.clear();
@@ -143,6 +148,7 @@ export function Workspace() {
       await api("/auth/logout", { method: "POST" });
       await navigate({ to: "/login" });
     } catch (e) {
+      resumePrefetch();
       toast.error(e instanceof Error ? e.message : "Sign out failed.");
     } finally {
       setBusy(false);
