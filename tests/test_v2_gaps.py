@@ -398,3 +398,134 @@ def test_the_store_wise_task_summary_has_one_row_per_store_with_three_groups_and
     assert [r['store'] for r in c.get('/api/mop/summary/task-stores?store=DEMO-B').json()['rows']] == ['DEMO-B']
     login_out = c.get('/api/mop/summary/task-stores')
     assert login_out.status_code == 200
+
+
+# ------------------------------------------------------------------------------------------------ Summary exception strip (UI-1)
+
+STRIP = '/api/mop/summary/exception-strip'
+
+
+def _ptc(tmp_path, monkeypatch, rows, day='2026-01-01'):
+    """Write one PTC warehouse partition (store, head, amount, plus a column the endpoint must not need) and point the engines at it."""
+    from mop_reco import store_sheet_source as source
+    wh = tmp_path / 'warehouse'
+    (wh / 'ptc').mkdir(parents=True)
+    monkeypatch.setattr(source, 'WAREHOUSE', wh)
+    pd.DataFrame(rows, columns=['store', 'head', 'amount']).assign(voucher_no='V').to_parquet(wh / 'ptc' / f'{day}.parquet')
+
+
+def _strip_task(factory, key, kind, store, status='open', amount=100.0):
+    with factory() as s:
+        s.add(StoreTask(task_key=key, task_type=kind, store=store, business_date='2026-01-01', amount=amount, raised_on='2026-01-01',
+                        due_by='2026-01-02', status=status, detail='{}'))
+        s.commit()
+
+
+def _seed_strip(factory):
+    _exc(factory, 'sb1', 'bill_not_matched', 'DEMO-A', 500.0, {'bill_no': 'BILL-1', 'mop': 'PAYTM EDC'})
+    _exc(factory, 'sb2', 'bill_not_matched', 'DEMO-A', 250.0, {'bill_no': 'BILL-2', 'mop': 'PAYTM EDC'})
+    _exc(factory, 'sb3', 'ambiguous_edc_other', 'DEMO-B', 100.0, {'bill_no': 'BILL-3', 'mop': 'EDC OTHER'})
+    _exc(factory, 'sb4', 'bill_not_matched', 'DEMO-C', 9000.0, {'bill_no': 'BILL-4', 'mop': 'PAYTM EDC'})
+    with factory() as s:
+        s.query(Exception_).filter_by(exception_key='sb3').update({'status': 'under_investigation'})
+        s.query(Exception_).filter_by(exception_key='sb4').update({'status': 'closed'})          # must not count
+        s.commit()
+    _strip_task(factory, 'cms1', 'cms_not_done', 'DEMO-A')
+    _strip_task(factory, 'cms2', 'cms_not_done', 'DEMO-A', status='replied')
+    _strip_task(factory, 'cms3', 'cms_not_done', 'DEMO-C', status='closed')                           # not live: must not count
+
+
+PTC_ROWS = [['DEMO-A', 'Cashier Short/Excess', -6000.0],                                         # net shortage 6,000: counts
+            ['DEMO-B', 'Cashier Short/Excess', -4000.0],                                         # below the 5,000 default
+            ['DEMO-C', 'Cashier Short/Excess', 3000.0],                                          # an excess
+            ['DEMO-A', 'Cash/CMS Deposit', -90000.0], ['DEMO-B', 'Petty Cash', -9999.0],
+            ['DEMO-B', 'cashier short/excess', -50000.0]]                                        # other case: exact match only
+
+
+def test_exception_strip_counts_distinct_stores_per_category(setup, tmp_path, monkeypatch):
+    c, f = setup
+    _seed_strip(f)
+    _ptc(tmp_path, monkeypatch, PTC_ROWS)
+    login(c)
+    r = c.get(STRIP)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body['cash_short_excess'] == {'stores': 1, 'net_shortage': 6000.0, 'threshold': 5000.0}
+    assert body['bills_pending'] == {'stores': 2, 'lines': 3, 'amount': 850.0}
+    assert body['others'] == {'stores': 1, 'tasks': 2, 'label': 'CMS not done'}
+    assert body['open_exceptions'] == 3
+
+
+def test_exception_strip_respects_the_configured_threshold(setup, tmp_path, monkeypatch):
+    from api_v2 import create_app
+    from fastapi.testclient import TestClient
+    c, f = setup
+    _ptc(tmp_path, monkeypatch, PTC_ROWS)
+    cfg = SimpleNamespace(raw={'exception_strip': {'cash_short_threshold': 3000}}, base_dir=tmp_path, sources={}, encoding_for=lambda key: 'utf-8')
+    with TestClient(create_app(f, cfg, ORIGIN), raise_server_exceptions=False) as c2:
+        login(c2)
+        body = c2.get(STRIP).json()
+    assert body['cash_short_excess'] == {'stores': 2, 'net_shortage': 10000.0, 'threshold': 3000.0}      # DEMO-B (-4,000) now counts
+
+
+def test_exception_strip_follows_the_store_filter(setup, tmp_path, monkeypatch):
+    c, f = setup
+    _seed_strip(f)
+    _ptc(tmp_path, monkeypatch, PTC_ROWS)
+    login(c)
+    body = c.get(STRIP + '?store=DEMO-B').json()
+    assert body['cash_short_excess']['stores'] == 0 and body['cash_short_excess']['net_shortage'] == 0.0
+    assert body['bills_pending'] == {'stores': 1, 'lines': 1, 'amount': 100.0}
+    assert body['others']['stores'] == 0 and body['others']['tasks'] == 0 and body['open_exceptions'] == 1
+    body = c.get(STRIP + '?store=DEMO-A').json()
+    assert body['cash_short_excess']['stores'] == 1 and body['bills_pending'] == {'stores': 1, 'lines': 2, 'amount': 750.0}
+    assert body['others']['stores'] == 1 and body['open_exceptions'] == 2
+
+
+def test_open_exceptions_counts_every_type_open_and_under_investigation(setup):
+    c, f = setup
+    _exc(f, 'o1', 'bill_not_matched', 'DEMO-A', 1.0, {})
+    _exc(f, 'o2', 'unmapped_gateway_transaction', 'DEMO-B', 1.0, {})
+    _exc(f, 'o3', 'original_txn_not_found', 'DEMO-B', 1.0, {})
+    _exc(f, 'o4', 'bill_not_matched', 'DEMO-A', 1.0, {})
+    _exc(f, 'o5', 'bill_not_matched', 'DEMO-A', 1.0, {})
+    _exc(f, 'o6', 'bill_not_matched', 'DEMO-A', 1.0, {}, date='2025-12-31')               # outside the period
+    with f() as s:
+        s.query(Exception_).filter_by(exception_key='o3').update({'status': 'under_investigation'})
+        s.query(Exception_).filter_by(exception_key='o4').update({'status': 'closed'})
+        s.query(Exception_).filter_by(exception_key='o5').update({'status': 'auto_resolved'})
+        s.commit()
+    login(c)
+    body = c.get(STRIP + '?date_from=2026-01-01&date_to=2026-01-01').json()
+    assert body['open_exceptions'] == 3                                                   # o1, o2, o3
+    assert body['bills_pending']['lines'] == 1                                            # only the not-received type; the others are not added in
+
+
+def test_exception_strip_needs_a_sign_in_and_is_cached(setup, tmp_path, monkeypatch):
+    import api_v2_gaps
+    c, f = setup
+    _ptc(tmp_path, monkeypatch, PTC_ROWS)
+    assert c.get(STRIP).status_code == 401
+    login(c)
+    calls = []
+    original = api_v2_gaps.cash_short_net_by_store
+
+    def counting(*a, **k):
+        calls.append(1)
+        return original(*a, **k)
+    monkeypatch.setattr(api_v2_gaps, 'cash_short_net_by_store', counting)
+    first, second = c.get(STRIP), c.get(STRIP)
+    assert first.status_code == 200 and len(calls) == 1 and first.content == second.content
+
+
+
+def test_exception_strip_with_no_data_is_zeros_not_an_error(setup, tmp_path, monkeypatch):
+    from mop_reco import store_sheet_source as source
+    c, _ = setup
+    monkeypatch.setattr(source, 'WAREHOUSE', tmp_path / 'no-such-warehouse')
+    login(c)
+    r = c.get(STRIP)
+    assert r.status_code == 200, r.text
+    assert r.json() == {'cash_short_excess': {'stores': 0, 'net_shortage': 0.0, 'threshold': 5000.0},
+                        'bills_pending': {'stores': 0, 'lines': 0, 'amount': 0.0},
+                        'others': {'stores': 0, 'tasks': 0, 'label': 'CMS not done'}, 'open_exceptions': 0}

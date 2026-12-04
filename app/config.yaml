@@ -276,3 +276,7 @@ erp:
 # The Upload screen: the first month its month-by-month grid starts from (YYYY-MM). A parameter, never a date typed into code.
 uploads:
   first_month: "2026-04"
+
+# Stores whose net Cashier Short/Excess shortage over the period exceeds this many rupees are counted in the Summary's Exceptions strip.
+exception_strip:
+  cash_short_threshold: 5000

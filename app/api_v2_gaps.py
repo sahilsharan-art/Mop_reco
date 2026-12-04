@@ -29,6 +29,7 @@ from mop_reco import store_sheet_source as source
 from mop_reco import store_task_summary as task_summary
 from mop_reco import store_tasks as tasks
 from mop_reco import table_upload as tu
+from mop_reco.gateway_frame import _dates as _day_set, _files as _warehouse_files
 from mop_reco.db import CmsSlip, Exception_, ManualMatch, Run, StoreTask, TransactionRefund
 from mop_reco.export import ExportMeta, build_export
 from sqlalchemy import func
@@ -39,6 +40,25 @@ TXN_TYPES = q.RECEIVED_NOT_BILLED_TYPES + ("original_txn_not_found", "store_ambi
 FLOAT_VIEWS = ("unremarked", "high", "weekend", "all")
 MATCH_REASON = "manual_match_by_bill"
 TXN_MATCH_REASON = "manual_match_by_transaction"
+
+
+CASH_SHORT_HEAD = "Cashier Short/Excess"        # the PTC head, matched exactly (case-sensitive, no stripping)
+DEFAULT_CASH_SHORT_THRESHOLD = 5000.0
+
+
+def cash_short_net_by_store(lo: date, hi: date, store=None) -> dict:
+    """{store: net PTC amount} of the `Cashier Short/Excess` vouchers in the warehouse partitions of lo..hi (a PAYMENT is negative, so a net
+    negative sum is a shortage). Reads only the three columns it needs; a missing folder or partition simply gives nothing."""
+    frames = []
+    for path in _warehouse_files("ptc", _day_set(lo, hi)):
+        part = pd.read_parquet(path, columns=["store", "head", "amount"])
+        frames.append(part[part["head"] == CASH_SHORT_HEAD])
+    if not frames:
+        return {}
+    frame = pd.concat(frames, ignore_index=True)
+    frame["amount"] = pd.to_numeric(frame["amount"], errors="coerce").fillna(0.0)
+    frame = frame[store_scope.mask(frame["store"], store)]
+    return {str(k): float(v) for k, v in frame.groupby("store")["amount"].sum().items()}
 
 
 class PairMatch(BaseModel):
@@ -272,6 +292,28 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
             rows.append({"store": rec[0], "cells": [[int(rec[1 + 2 * i]), round(float(rec[2 + 2 * i]), 2)] for i in range(len(groups))]})
         total = [[sum(r["cells"][i][0] for r in rows), round(sum(r["cells"][i][1] for r in rows), 2)] for i in range(len(groups))]
         return clean({"groups": groups, "rows": rows, "total": total})
+
+    @app.get(prefix + "/summary/exception-strip")
+    def summary_exception_strip(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        return cached_read(response_cache, data_version, request, s, "summary/exception-strip", lambda: _summary_exception_strip(s, p), run_id=p[0].id)
+
+    def _summary_exception_strip(s, p):
+        """The red strip above the Summary cards and the Exceptions tab badge: three store counts, never added to each other (CLAUDE.md 6.9a)."""
+        run, lo, hi, st = p
+        threshold = float((cfg().raw.get("exception_strip") or {}).get("cash_short_threshold", DEFAULT_CASH_SHORT_THRESHOLD))
+        # a store counts when its NET Cashier Short/Excess over the period is a shortage worse than the threshold
+        short = [-v for v in cash_short_net_by_store(lo, hi, st).values() if v < -threshold]
+        live = lambda query: q._apply_exception_filters(query, lo, hi, st, open_only=False).filter(Exception_.status.in_(LIVE))   # noqa: E731
+        stores_n, lines_n, amount = live(s.query(func.count(func.distinct(Exception_.store)), func.count(Exception_.id),
+                                                 func.coalesce(func.sum(Exception_.amount), 0.0))
+                                         ).filter(Exception_.type.in_(BILL_TYPES)).one()
+        open_n = live(s.query(func.count(Exception_.id))).scalar() or 0
+        cms = tasks._filtered(s, today=date.today(), statuses=tasks.LIVE_STATUSES, types=[tasks.CMS_NOT_DONE], date_from=lo, date_to=hi, store=st)
+        cms_stores, cms_tasks = cms.with_entities(func.count(func.distinct(StoreTask.store)), func.count(StoreTask.id)).one()
+        return clean({"cash_short_excess": {"stores": len(short), "net_shortage": round(sum(short), 2), "threshold": threshold},
+                      "bills_pending": {"stores": int(stores_n or 0), "lines": int(lines_n or 0), "amount": round(float(amount or 0.0), 2)},
+                      "others": {"stores": int(cms_stores or 0), "tasks": int(cms_tasks or 0), "label": tasks.TYPE_LABEL[tasks.CMS_NOT_DONE]},
+                      "open_exceptions": int(open_n)})
 
     @app.get(prefix + "/summary/task-types/{task_type}")
     def summary_task_type_stores(task_type: str, request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
