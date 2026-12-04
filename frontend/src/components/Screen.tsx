@@ -1,6 +1,6 @@
 import type React from "react";
 import { useState, useMemo, useEffect, useDeferredValue } from "react";
-import { useUiState, useResetOnChange } from "../lib/uiState";
+import { useUiState, useResetOnChange, pickAllowed } from "../lib/uiState";
 import { useSuspenseQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Search,
@@ -87,6 +87,16 @@ function cellDrill(kind: string, key: string, row: Record<string, unknown>): Lev
   return null;
 }
 
+// the choices of the Status and Sort selects; a remembered value that is not among them is dropped on read (see pickAllowed)
+const STATUS_VALUES: Partial<Record<ScreenKind, string[]>> = {
+  tasks: ["open", "replied", "under_review", "closed"],
+  exceptions: ["open", "under_investigation", "closed", "auto_resolved"],
+};
+const SORT_VALUES: Partial<Record<ScreenKind, string[]>> = {
+  tasks: ["Overdue first, oldest due", "Largest amount"],
+  exceptions: ["Amount (high to low)", "Amount (low to high)", "Date (oldest first)", "Date (newest first)", "Store"],
+};
+
 export function Screen({ kind }: { kind: ScreenKind }) {
   const drill = useDrill();
   const { filter, bootstrap } = useWorkspace();
@@ -97,9 +107,15 @@ export function Screen({ kind }: { kind: ScreenKind }) {
   const [searchInput, setSearchInput] = useUiState<string>(k("searchInput"), "");
   // the debounced copy starts as the restored text, so a restored search applies at once instead of after the delay
   const [search, setSearch] = useState(searchInput);
-  const [status, setStatus] = useUiState<string>(k("status"), "");
-  const [sort, setSort] = useUiState<string>(k("sort"), "");
-  const [master, setMaster] = useUiState<string>(k("master"), bootstrap.masters[0]?.key ?? "store");
+  const [storedStatus, setStatus] = useUiState<string>(k("status"), "");
+  const [storedSort, setSort] = useUiState<string>(k("sort"), "");
+  const defaultMaster = bootstrap.masters[0]?.key ?? "store";
+  const [storedMaster, setMaster] = useUiState<string>(k("master"), defaultMaster);
+  // A remembered choice may no longer exist (a master removed, a changed option list). An unknown master would be a 404 that takes the whole screen
+  // down with no select left to correct it, so every remembered choice is checked on read and falls back to the default.
+  const status = pickAllowed(storedStatus, ["", "all", ...(STATUS_VALUES[kind] ?? [])], "");
+  const sort = pickAllowed(storedSort, ["", ...(SORT_VALUES[kind] ?? [])], "");
+  const master = pickAllowed(storedMaster, bootstrap.masters.map((m) => m.key), defaultMaster);
   const [selected, setSelected] = useState<Row | null>(null);
   const [showUpload, setShowUpload] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
@@ -278,10 +294,7 @@ export function Screen({ kind }: { kind: ScreenKind }) {
             >
               <option value="">{kind === "tasks" ? "Live tasks" : "Open and under investigation"}</option>
               <option value="all">{kind === "tasks" ? "All, including closed" : "All, including closed"}</option>
-              {(kind === "tasks"
-                ? ["open", "replied", "under_review", "closed"]
-                : ["open", "under_investigation", "closed", "auto_resolved"]
-              ).map((x) => (
+              {(STATUS_VALUES[kind] ?? []).map((x) => (
                 <option key={x} value={x}>
                   {label(x)}
                 </option>
@@ -295,16 +308,7 @@ export function Screen({ kind }: { kind: ScreenKind }) {
                 setPage(0);
               }}
             >
-              {(kind === "tasks"
-                ? ["Overdue first, oldest due", "Largest amount"]
-                : [
-                    "Amount (high to low)",
-                    "Amount (low to high)",
-                    "Date (oldest first)",
-                    "Date (newest first)",
-                    "Store",
-                  ]
-              ).map((x) => (
+              {(SORT_VALUES[kind] ?? []).map((x) => (
                 <option key={x}>{x}</option>
               ))}
             </select>

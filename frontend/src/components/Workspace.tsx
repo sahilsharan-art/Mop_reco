@@ -4,6 +4,7 @@ import {
   Outlet,
   useRouterState,
   useNavigate,
+  useRouter,
 } from "@tanstack/react-router";
 import { useSuspenseQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -32,7 +33,8 @@ import { setUnit, useUnit } from "../lib/unit";
 import { useDataVersionWatcher } from "../lib/dataVersion";
 import { clearPersistedCache } from "../lib/queryPersist";
 import { clearUiState, useScrollMemory, useUiState } from "../lib/uiState";
-import { sanitizeFilter } from "../lib/workspaceFilter";
+import { uiStore } from "../lib/uiStateStore";
+import { expandFilter, hydrateFilter, toStored, type StoredFilter } from "../lib/workspaceFilter";
 import { prefetchScreen, resumePrefetch, scheduleIdlePrefetch, screenKeyForPath, suspendPrefetch } from "../lib/prefetch";
 import { DrillProvider } from "./Drill";
 import { Button, Pill } from "./ui";
@@ -106,20 +108,27 @@ export function Workspace() {
     }),
     [bootstrap.run_id, bootstrap.date_from, bootstrap.date_to],
   );
-  // The applied filter and the one being edited are remembered across screens and a refresh (sign-out clears them). What was remembered is checked
-  // against the server's current runs, dates and stores, so a run or store that is gone falls back to the default instead of breaking every screen.
-  const [storedFilter, setFilter] = useUiState<Filter>("workspace.filter", defaults);
-  const [storedDraft, setDraft] = useUiState<Filter>("workspace.draft", defaults);
-  const filter = useMemo(() => sanitizeFilter(storedFilter, bootstrap, defaults), [storedFilter, bootstrap, defaults]);
-  const draft = useMemo(() => sanitizeFilter(storedDraft, bootstrap, defaults), [storedDraft, bootstrap, defaults]);
+  // The applied filter is remembered across screens and a refresh (sign-out clears it). Only what the person chose is saved: no run, and "" for a date
+  // that is the run's default (lib/workspaceFilter.ts), so a refreshed tab opens on the latest run and its whole range. Checked against the server once, at open.
+  useState(() => hydrateFilter(uiStore, "workspace.filter", bootstrap, defaults));
+  const [stored, setStored] = useUiState<StoredFilter | null>("workspace.filter", null);
+  const filter = useMemo(() => expandFilter(stored, defaults), [stored, defaults]);
+  const setFilter = (f: Filter) => setStored(toStored(f, defaults));
+  // what is being edited in the sidebar before it is applied (not remembered: it follows the applied filter whenever nothing is being edited)
+  const [edit, setDraft] = useState<Filter | null>(null);
+  const draft = edit ?? filter;
   // no Apply button: a change to any filter refreshes the screens. Dates apply once both are set and in order (or both are empty = the run's whole range).
   useEffect(() => {
-    if (JSON.stringify(draft) === JSON.stringify(filter)) return;
-    const datesOk = (!draft.date_from && !draft.date_to) || (!!draft.date_from && !!draft.date_to && draft.date_from <= draft.date_to);
+    if (!edit) return;
+    if (JSON.stringify(edit) === JSON.stringify(filter)) {
+      setDraft(null);
+      return;
+    }
+    const datesOk = (!edit.date_from && !edit.date_to) || (!!edit.date_from && !!edit.date_to && edit.date_from <= edit.date_to);
     if (!datesOk) return;
-    const timer = setTimeout(() => setFilter(draft), 250);
+    const timer = setTimeout(() => setFilter(edit), 250);
     return () => clearTimeout(timer);
-  }, [draft, filter]);
+  }, [edit, filter]); // eslint-disable-line react-hooks/exhaustive-deps
   const [password, setPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const unit = useUnit();
@@ -135,7 +144,15 @@ export function Workspace() {
   useDataVersionWatcher();
   const navigate = useNavigate();
   const path = useRouterState({ select: (s) => s.location.pathname });
-  useScrollMemory(path);
+  // The scroll position is restored only once the route's content has rendered: the router says so with "onRendered" (a 600 ms fallback if it never does)
+  const router = useRouter();
+  const [renderedPath, setRenderedPath] = useState(path);
+  useEffect(() => router.subscribe("onRendered", (e) => setRenderedPath(e.toLocation.pathname)), [router]);
+  useEffect(() => {
+    const t = setTimeout(() => setRenderedPath(path), 600);
+    return () => clearTimeout(t);
+  }, [path]);
+  useScrollMemory(path, renderedPath === path);
   const active = nav.find((x) => x.to === path);
   // Warm a screen's first-open queries before it is opened: all of them start together, instead of one after another as its sections mount.
   const warm = (to: string) => {

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ShieldCheck, ArrowRight } from "lucide-react";
 import { api, meQuery, type User } from "../lib/api";
 import { meta } from "../lib/meta";
+import { clearUiState } from "../lib/uiState";
 import { Button } from "../components/ui";
 export const Route = createFileRoute("/login")({
   ssr: false,
@@ -41,6 +42,8 @@ function Login() {
       setPassword("");
       setNewPassword("");
       if (!user.must_change_password) {
+        // a different person signing in on this tab must not inherit the previous one's search text, filters or scroll
+        clearUiState();
         await qc.invalidateQueries({ queryKey: ["bootstrap"] });
         await navigate({ to: "/summary" });
       }

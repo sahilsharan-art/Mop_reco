@@ -25,6 +25,11 @@ export function useUiState<T>(key: string, initial: T): [T, (v: T | ((prev: T) =
   return [value, set];
 }
 
+/** A remembered choice is used only while it is still one of the allowed values; otherwise the fallback. */
+export function pickAllowed<T>(value: T, allowed: readonly T[], fallback: T): T {
+  return allowed.includes(value) ? value : fallback;
+}
+
 // ---- sets (open dates, open sections): stored as an array of ids ----
 export function toggleId(ids: readonly string[], id: string): string[] {
   return ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
@@ -85,53 +90,81 @@ export function scrollTarget(saved: number, scrollHeight: number, innerHeight: n
   return scrollHeight - innerHeight >= saved ? saved : null;
 }
 
-export const SCROLL_RESTORE_MS = 1500;
+/** How long a restore keeps waiting for the screen to be tall enough (a cold Summary takes about 5 s on the server; a cached one is instant). */
+export const SCROLL_RESTORE_MS = 4000;
+/** A burst of scrolling is saved once, this long after it stops (not one write per frame). */
+export const SCROLL_SAVE_MS = 150;
 
-/** Remembers window scroll per route key (saved as the person scrolls) and puts it back when the route is opened again, once its content is tall enough. */
-export function useScrollMemory(routeKey: string): void {
+/** The router's own "Loading..." view is on screen: the page is not the route's content yet, so its height says nothing about the saved position. */
+function routePending(): boolean {
+  return document.querySelector("main.page main.empty-state[role='status']") !== null;
+}
+
+/**
+ * Remembers window scroll per route key and puts it back when the route is opened again. The router's own scroll handling is switched off (router.tsx),
+ * so this is the only thing that moves the page. `ready` must be true only once the route's content has rendered: nothing is saved or restored before then.
+ * A restore waits (up to SCROLL_RESTORE_MS) until the router's loading view is gone and the page is tall enough, scrolls once, and gives way at once if the
+ * person scrolls, touches or presses a key. Scrolling is saved only after that, so a page that is still short (the browser clamps the position) can never
+ * overwrite what was remembered.
+ */
+export function useScrollMemory(routeKey: string, ready = true): void {
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || !ready) return;
     const key = `scroll.${routeKey}`;
     const saved = uiStore.get<number>(key, 0);
-    let cancelled = false;
-    let raf = 0;
     const started = Date.now();
-    const stop = () => {
-      cancelled = true;
+    let raf = 0;
+    let armed = false; // saving starts once the restore is over (done, expired or interrupted)
+    let lastY = saved;
+    let dirty = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const flush = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (dirty) {
+        dirty = false;
+        uiStore.set(key, lastY);
+      }
+    };
+    const arm = () => {
       if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      armed = true;
     };
     const step = () => {
-      if (cancelled) return;
-      const target = scrollTarget(saved, document.documentElement.scrollHeight, window.innerHeight);
-      if (target !== null) {
-        window.scrollTo(0, target);
-        return;
+      raf = 0;
+      if (armed) return;
+      if (!routePending()) {
+        const target = scrollTarget(saved, document.documentElement.scrollHeight, window.innerHeight);
+        if (target !== null) {
+          window.scrollTo(0, target);
+          arm();
+          return;
+        }
       }
-      if (Date.now() - started >= SCROLL_RESTORE_MS) return;
+      if (Date.now() - started >= SCROLL_RESTORE_MS) return arm();
       raf = requestAnimationFrame(step);
     };
     raf = requestAnimationFrame(step);
-    // the person took over: do not fight them
-    const interrupt = () => stop();
-    window.addEventListener("wheel", interrupt, { passive: true });
-    window.addEventListener("touchstart", interrupt, { passive: true });
-    window.addEventListener("keydown", interrupt);
-    let pending = 0;
+
+    const events = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
+    for (const e of events) window.addEventListener(e, arm, { passive: true });
     const onScroll = () => {
-      if (pending) return;
-      pending = requestAnimationFrame(() => {
-        pending = 0;
-        uiStore.set(key, Math.round(window.scrollY));
-      });
+      if (!armed) return;
+      lastY = Math.round(window.scrollY);
+      dirty = true;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(flush, SCROLL_SAVE_MS);
     };
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => {
-      stop();
-      if (pending) cancelAnimationFrame(pending);
-      window.removeEventListener("wheel", interrupt);
-      window.removeEventListener("touchstart", interrupt);
-      window.removeEventListener("keydown", interrupt);
       window.removeEventListener("scroll", onScroll);
+      for (const e of events) window.removeEventListener(e, arm);
+      if (raf) cancelAnimationFrame(raf);
+      flush(); // the last position seen while this route owned the key - never a value read now, after the page has changed
     };
-  }, [routeKey]);
+  }, [routeKey, ready]);
 }
