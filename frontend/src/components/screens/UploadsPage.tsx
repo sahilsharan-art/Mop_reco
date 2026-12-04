@@ -3,7 +3,7 @@ import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-quer
 import { CheckCircle2, CircleAlert, Clock, FileUp, Trash2, UploadCloud } from "lucide-react";
 import { toast } from "sonner";
 import { api, display, money, type Row } from "../../lib/api";
-import { Button, Modal, Pill } from "../ui";
+import { Button, Modal, Pill, Skeleton } from "../ui";
 import { useUiState, pickAllowed } from "../../lib/uiState";
 import { Collapsible, Grid, Pager, type Col } from "./shared";
 import { SpecialUploads } from "./SpecialUploads";
@@ -47,7 +47,7 @@ export function UploadsPage() {
         {grid.data && sources.data ? (
           <CoverageGrid grid={grid.data} pick={(s, m) => { setSource(s); setMonth(m); document.getElementById("upload-form")?.scrollIntoView({ behavior: "smooth" }); }} />
         ) : (
-          <p className="muted">Reading what has been uploaded…</p>
+          <Skeleton rows={6} height={18} label="Reading what has been uploaded" />
         )}
       </section>
       {sources.data && grid.data ? <UploadForm sources={sources.data.sources} months={grid.data.months} source={source} setSource={setSource} month={month} setMonth={setMonth} done={refresh} /> : null}

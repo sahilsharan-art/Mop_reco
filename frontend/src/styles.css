@@ -2027,3 +2027,23 @@ button.task-kpi-count { justify-self: start; text-align: left; }
 .task-grid td.numeric { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .task-grid td:nth-child(n+7) { white-space: nowrap; }
 .task-grid td .amount-link { font-weight: 600; }
+
+/* Loading placeholders (components/ui.tsx Skeleton / SkeletonCards). */
+.skeleton-stack { display: grid; gap: 10px; padding: 4px 0; }
+.skeleton-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.skeleton {
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--muted) 0%, var(--border) 50%, var(--muted) 100%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+.skeleton-card { height: 84px; border-radius: 10px; }
+.skeleton-page { display: grid; gap: 16px; padding: 16px 0; }
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+@keyframes skeleton-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; background: var(--muted); }
+}

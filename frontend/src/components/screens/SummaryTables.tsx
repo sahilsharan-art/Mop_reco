@@ -6,7 +6,7 @@ import { apiQuery, download, display, money, params, type Row, type Summary } fr
 import { summaryByDatePath, summaryTablesPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { useUiState, useUiSet, useResetOnChange } from "../../lib/uiState";
-import { Button } from "../ui";
+import { Button, Skeleton, SkeletonCards } from "../ui";
 import { Collapsible, Grid, Pager } from "./shared";
 import { useDrill, type Level } from "../Drill";
 import { TaskSummary } from "./TaskSummary";
@@ -130,7 +130,7 @@ function StripLink({ value, text, to }: { value: unknown; text: string; to: Leve
 function MatchStrip() {
   const { filter } = useWorkspace();
   const { data } = useQuery(apiQuery<Tables>(summaryTablesPath(filter)));
-  if (!data) return <p className="muted">Reading the bills and transactions…</p>;
+  if (!data) return <SkeletonCards count={2} label="Reading the bills and transactions" />;
   const b = data.bills;
   const t = data.txns;
   const pnl = (name: string, query: Record<string, string>, crumb: string): Level => ({ kind: "panel", panel: name, query, crumb });
@@ -252,7 +252,7 @@ function ByDate() {
   return (
     <Collapsible title="Store-wise sale and cash — by business date" meta={data ? `${n0(dates.length)} business dates` : "Opens onto every store, day by day"} stateKey="summary.section.byDate">
       {!data ? (
-        <p className="muted">Reading…</p>
+        <Skeleton rows={8} height={18} label="Reading the business dates" />
       ) : (
         <>
           <div className="toolbar-actions">
@@ -403,7 +403,7 @@ function Matched() {
           <Pager offset={offset} total={data.total} setOffset={setOffset} />
         </>
       ) : (
-        <p className="muted">Reading…</p>
+        <Skeleton rows={8} height={18} label="Reading the matched bills" />
       )}
     </Collapsible>
   );
@@ -427,7 +427,7 @@ function DataNotes({ data }: { data: Summary }) {
       ))}
       <Collapsible title={failing ? `Data notes — ${failing} control${failing === 1 ? "" : "s"} failing` : "Data notes"} meta="The controls in full, and what the run noted about its own data" stateKey="summary.section.dataNotes">
         {!c ? (
-          <p className="muted">Reading…</p>
+          <Skeleton rows={4} height={18} label="Reading the controls" />
         ) : (
           <>
             <Grid

@@ -7,7 +7,7 @@ import { EXCEPTIONS_DEFAULT_SORT, exceptionBillsPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { useUiState, useResetOnChange, pickAllowed } from "../../lib/uiState";
 import { useDrill } from "../Drill";
-import { Button, Modal, Pill } from "../ui";
+import { Button, Modal, Pill, Skeleton } from "../ui";
 import { RecordModal } from "./RecordModal";
 import { BulkAccept } from "./BulkAccept";
 import { TableUpload } from "./TableUpload";
@@ -265,7 +265,7 @@ export function ExceptionBills() {
               empty="No bill has a second open transaction."
             />
           ) : (
-            <p className="muted">Reading…</p>
+            <Skeleton rows={4} height={18} label="Reading the second open transactions" />
           )}
         </Collapsible>
       ) : null}
@@ -385,7 +385,7 @@ export function ExceptionTransactions() {
   const { data, isPending, error } = useQuery({ ...apiQuery<TxnsResp>(deferred), placeholderData: keepPreviousData });
   const refresh = () => qc.invalidateQueries({ queryKey: ["screen"] });
   if (error) throw error;
-  if (isPending || !data) return <div className="empty-state"><p>Reading the unmapped transactions…</p></div>;
+  if (isPending || !data) return <Skeleton rows={10} height={18} label="Reading the unmapped transactions" />;
   const live = status === "" || status === "open" || status === "under_investigation";
   async function match(r: Row) {
     const key = String(r["exception_key"]);

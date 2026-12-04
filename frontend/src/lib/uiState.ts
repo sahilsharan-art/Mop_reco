@@ -101,9 +101,9 @@ export const SCROLL_RESTORE_MS = 4000;
 /** A burst of scrolling is saved once, this long after it stops (not one write per frame). */
 export const SCROLL_SAVE_MS = 150;
 
-/** The router's own "Loading..." view is on screen: the page is not the route's content yet, so its height says nothing about the saved position. */
+/** The router's own loading (skeleton) view is on screen: the page is not the route's content yet, so its height says nothing about the saved position. */
 function routePending(): boolean {
-  return document.querySelector("main.page main.empty-state[role='status']") !== null;
+  return document.querySelector("main.page main.skeleton-page[role='status']") !== null;
 }
 
 /**

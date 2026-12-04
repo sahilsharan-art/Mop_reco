@@ -104,3 +104,50 @@ export function Pill({
 }) {
   return <span className={`pill pill-${tone}`}>{children}</span>;
 }
+/** Placeholder bars shown while a section's data is on its way, so the layout does not jump when it arrives. */
+export function Skeleton({
+  rows = 3,
+  height = 14,
+  className = "",
+  label = "Loading",
+}: {
+  rows?: number;
+  height?: number;
+  className?: string;
+  label?: string;
+}) {
+  return (
+    <div
+      className={`skeleton-stack ${className}`.trim()}
+      role="status"
+      aria-label={label}
+    >
+      {Array.from({ length: rows }, (_, i) => (
+        <div
+          key={i}
+          className="skeleton"
+          style={{
+            height,
+            width: rows > 1 && i === rows - 1 ? "60%" : "100%",
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+/** Card-shaped placeholder blocks in a grid, for a row of tiles. */
+export function SkeletonCards({
+  count = 4,
+  label = "Loading",
+}: {
+  count?: number;
+  label?: string;
+}) {
+  return (
+    <div className="skeleton-cards" role="status" aria-label={label}>
+      {Array.from({ length: count }, (_, i) => (
+        <div key={i} className="skeleton skeleton-card" />
+      ))}
+    </div>
+  );
+}

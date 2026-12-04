@@ -7,7 +7,7 @@ import { FLOAT_DEFAULT_VIEW, floatPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { useUiState, useResetOnChange, pickAllowed } from "../../lib/uiState";
 import { useDrill } from "../Drill";
-import { Button, Modal, Pill } from "../ui";
+import { Button, Modal, Pill, Skeleton } from "../ui";
 import { Collapsible, Grid, Pager, type Col } from "./shared";
 
 type Tiles = {
@@ -169,7 +169,7 @@ export function FloatPage() {
               rowKey={(r, i) => `${r["store"]}-${r["business_date"]}-${i}`}
             />
           ) : (
-            <p className="muted">Reading…</p>
+            <Skeleton rows={5} height={18} label="Reading the negative-float days" />
           )}
         </Collapsible>
       ) : null}
@@ -194,7 +194,7 @@ export function FloatPage() {
               rowKey={(r, i) => `${r["store"]}-${r["business_date"]}-${i}`}
             />
           ) : (
-            <p className="muted">Reading…</p>
+            <Skeleton rows={5} height={18} label="Reading the credits that exceed deposits" />
           )}
         </Collapsible>
       ) : null}

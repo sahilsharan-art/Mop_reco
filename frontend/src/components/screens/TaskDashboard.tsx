@@ -4,6 +4,7 @@ import { apiQuery } from "../../lib/api";
 import { taskStoresPath, taskTypesPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { useDrill } from "../Drill";
+import { Skeleton } from "../ui";
 
 const n0 = (v: unknown) => Number(v ?? 0).toLocaleString("en-IN");
 const rupees = (v: unknown) => `₹${Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -70,7 +71,7 @@ export function TaskDashboard({ summary }: { summary: Record<string, unknown> | 
           <span>{data ? `${n0(live)} live tasks` : ""}</span>
         </header>
         {!data ? (
-          <p className="muted">Reading the store tasks…</p>
+          <Skeleton rows={5} height={18} label="Reading the store tasks" />
         ) : (
           <table className="task-type-table">
             <thead>
@@ -127,7 +128,7 @@ function StoreWiseSummary() {
         <span>{data ? `${n0(data.rows.length)} stores with live tasks` : ""}</span>
       </header>
       {!data ? (
-        <p className="muted">Reading the stores…</p>
+        <Skeleton rows={8} height={18} label="Reading the stores" />
       ) : !data.rows.length ? (
         <p className="muted">No live tasks for this selection.</p>
       ) : (

@@ -5,7 +5,7 @@ import { apiQuery, params } from "../../lib/api";
 import { taskTypesPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { useUiSet } from "../../lib/uiState";
-import { Button } from "../ui";
+import { Button, Skeleton } from "../ui";
 
 const n0 = (v: unknown) => Number(v ?? 0).toLocaleString("en-IN");
 // Whole rupees with Indian grouping, whatever the Rs / Cr switch says: a store's task volume is a few thousand rupees, and "Rs 0.02 Cr" hides it.
@@ -28,7 +28,7 @@ export function TaskSummary() {
   const { data } = useQuery(apiQuery<{ rows: TypeRow[] }>(taskTypesPath(filter)));
   // the task types a person opened are remembered across visits and a refresh; a remembered type that is not in the data renders nothing
   const [openTypes, typeSet] = useUiSet("tasks.openTypes");
-  if (!data) return <p className="muted">Reading the store tasks…</p>;
+  if (!data) return <Skeleton rows={6} height={18} label="Reading the store tasks" />;
   return (
     <section className="section">
       <div className="section-heading">
@@ -87,7 +87,7 @@ export function TaskSummary() {
 function StoreByStore({ type }: { type: string }) {
   const { filter } = useWorkspace();
   const { data } = useQuery(apiQuery<StoreRows>(`/summary/task-types/${type}?${params(filter)}`));
-  if (!data) return <p className="muted">Reading the stores…</p>;
+  if (!data) return <Skeleton rows={4} height={18} label="Reading the stores" />;
   if (!data.rows.length) return <p className="muted">No live tasks of this type.</p>;
   return (
     <div className="task-store-scroll">
