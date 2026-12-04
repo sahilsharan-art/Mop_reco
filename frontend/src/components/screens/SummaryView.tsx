@@ -1,6 +1,4 @@
-import { Link } from "@tanstack/react-router";
 import { FileText } from "lucide-react";
-import { DataTable } from "../DataTable";
 import { SummaryTables } from "./SummaryTables";
 import { money, type Summary, type Row, type MatrixColumn } from "../../lib/api";
 import { label } from "../table-utils";
@@ -9,6 +7,8 @@ import { useDrill, type Level } from "../Drill";
 import { DashCard } from "./DashCard";
 import { ExceptionStrip } from "./ExceptionStrip";
 import { StoreTasksCard } from "./StoreTasksCard";
+import { CashPositionCard } from "./CashPositionCard";
+import { StoreExposureCard } from "./StoreExposureCard";
 
 const MATRIX_COLUMNS = ["total_sale", "upi", "card", "total_digital", "total_cash"] as const;
 
@@ -89,29 +89,11 @@ export function SummaryView({ data }: { data: Summary }) {
         </DashCard>
         <StoreTasksCard />
       </div>
+      <div className="summary-grid summary-grid-cash">
+        <CashPositionCard cash={data.cash} />
+        <StoreExposureCard rows={(data as Summary & { stores?: Row[] }).stores ?? []} />
+      </div>
       <SummaryTables data={data} />
-      <section className="section">
-        <div className="section-heading">
-          <div>
-            <h2>Store exposure</h2>
-            <p>Selected period · exact values</p>
-          </div>
-          <Link to="/cash">Open Cash Position →</Link>
-        </div>
-        <DataTable
-          rows={(data as Summary & { stores?: Row[] }).stores ?? []}
-          columns={[
-            "store",
-            "total_sale",
-            "digital_sale",
-            "digital_received",
-            "digital_receivable",
-            "cash_receivable",
-            "closing_balance",
-          ]}
-          caption="stores"
-        />
-      </section>
     </>
   );
 }

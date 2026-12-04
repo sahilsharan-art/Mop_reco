@@ -19,6 +19,8 @@ import {
   LogOut,
   RefreshCw,
   CalendarDays,
+  Layers,
+  MapPin,
   Store,
   ArrowUpRight,
   Link2,
@@ -27,7 +29,9 @@ import {
   Play,
   KeyRound,
 } from "lucide-react";
-import { bootstrapQuery, noticesQuery, api, type Filter, type Bootstrap, type Notice } from "../lib/api";
+import { bootstrapQuery, noticesQuery, api, apiQuery, type Filter, type Bootstrap, type Notice } from "../lib/api";
+import { exceptionStripPath } from "../lib/paths";
+import { formatBadge } from "../lib/summaryCards";
 import { PasswordDialog } from "./screens/PasswordDialog";
 import { setUnit, useUnit } from "../lib/unit";
 import { useDataVersionWatcher } from "../lib/dataVersion";
@@ -159,6 +163,9 @@ export function Workspace() {
   }, [path]);
   useScrollMemory(path, renderedPath === path);
   const active = nav.find((x) => x.to === path);
+  // the Exceptions tab's badge: the strip's own request (same key), so it is one cached read shared with the Summary strip and prefetched with it
+  const { data: strip } = useQuery(apiQuery<{ open_exceptions?: number }>(exceptionStripPath(filter)));
+  const exceptionBadge = formatBadge(strip?.open_exceptions);
   // Warm a screen's first-open queries before it is opened: all of them start together, instead of one after another as its sections mount.
   const warm = (to: string) => {
     const key = screenKeyForPath(to);
@@ -242,6 +249,11 @@ export function Workspace() {
               >
                 <x.icon size={16} />
                 {x.label}
+                {x.to === "/exceptions" && exceptionBadge ? (
+                  <span className="nav-badge" aria-label={`${Number(strip?.open_exceptions).toLocaleString("en-IN")} open exceptions`}>
+                    {exceptionBadge}
+                  </span>
+                ) : null}
               </Link>
             ))}
         </nav>
@@ -252,9 +264,9 @@ export function Workspace() {
           >
             {hier?.has_any ? (
               <>
-                <label>
+                <label className="filter-card">
                   <span>
-                    <Store size={13} /> Region
+                    <MapPin size={13} /> Region
                   </span>
                   <select
                     aria-label="Region filter"
@@ -267,8 +279,10 @@ export function Workspace() {
                     ))}
                   </select>
                 </label>
-                <label>
-                  <span>Cluster</span>
+                <label className="filter-card">
+                  <span>
+                    <Layers size={13} /> Cluster
+                  </span>
                   <select
                     aria-label="Cluster filter"
                     value={draft.cluster}
@@ -282,7 +296,7 @@ export function Workspace() {
                 </label>
               </>
             ) : null}
-            <label>
+            <label className="filter-card">
               <span>
                 <Store size={13} /> Store
               </span>
@@ -297,7 +311,7 @@ export function Workspace() {
                 ))}
               </select>
             </label>
-            <label>
+            <label className="filter-card">
               <span>
                 <CalendarDays size={13} /> From date
               </span>
@@ -310,8 +324,10 @@ export function Workspace() {
                 }
               />
             </label>
-            <label>
-              <span>To date</span>
+            <label className="filter-card">
+              <span>
+                <CalendarDays size={13} /> To date
+              </span>
               <input
                 type="date"
                 aria-label="To date"
@@ -321,7 +337,7 @@ export function Workspace() {
                 }
               />
             </label>
-            <label className="unit-toggle" title="Show every amount in rupees or in crores">
+            <label className="unit-toggle filter-card" title="Show every amount in rupees or in crores">
               <span className={unit === "full" ? "on" : ""}>₹</span>
               <input
                 type="checkbox"
@@ -336,6 +352,7 @@ export function Workspace() {
             <Button
               variant="icon"
               type="button"
+              className="refresh-round"
               aria-label="Refresh data"
               title="Refresh data"
               onClick={() => qc.invalidateQueries()}

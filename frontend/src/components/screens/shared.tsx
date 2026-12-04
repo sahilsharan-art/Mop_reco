@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 import { useUiState } from "../../lib/uiState";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from "lucide-react";
 import { display, type Row } from "../../lib/api";
 import { label } from "../table-utils";
 import { Button } from "../ui";
@@ -98,6 +98,8 @@ export function Collapsible({
   open,
   setOpen,
   stateKey,
+  icon: Icon,
+  card = false,
   children,
 }: {
   title: string;
@@ -105,12 +107,30 @@ export function Collapsible({
   open?: boolean;
   setOpen?: (v: boolean) => void;
   stateKey?: string;
+  /** shown left of the title in the card look */
+  icon?: ComponentType<{ size?: number; "aria-hidden"?: boolean }>;
+  /** the dock look: a card whose whole header is the toggle; an open card spans the full row of its `.dock` grid */
+  card?: boolean;
   children: ReactNode;
 }) {
   // always called (hooks cannot be conditional); the key is only written when a person clicks and `stateKey` is set
   const [kept, setKept] = useUiState<boolean>(stateKey ?? "collapsible.unkeyed", false);
   const isOpen = stateKey ? kept : Boolean(open);
   const toggleTo = stateKey ? setKept : (setOpen ?? (() => {}));
+  if (card)
+    return (
+      <section className={`dock-card ${isOpen ? "is-open" : ""}`}>
+        <button type="button" className="dock-card-head" aria-expanded={isOpen} title={meta} onClick={() => toggleTo(!isOpen)}>
+          {Icon ? <Icon size={20} aria-hidden /> : null}
+          <span className="dock-card-title">
+            <b>{title}</b>
+            {isOpen && meta ? <small>{meta}</small> : null}
+          </span>
+          {isOpen ? <ChevronUp size={18} aria-hidden /> : <ChevronDown size={18} aria-hidden />}
+        </button>
+        {isOpen ? <div className="dock-card-body">{children}</div> : null}
+      </section>
+    );
   return (
     <section className="section">
       <div className="section-heading">

@@ -1,6 +1,6 @@
 import { Fragment } from "react";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
-import { Download, Minus, Plus } from "lucide-react";
+import { CalendarDays, CircleCheck, Download, Info, Minus, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { apiQuery, download, display, money, params, type Row, type Summary } from "../../lib/api";
 import { summaryByDatePath, summaryTablesPath } from "../../lib/paths";
@@ -32,91 +32,21 @@ type Tables = {
 };
 type Controls = { controls: { key: string; what: string; holds: boolean; detail: string }[]; notes: string[]; unresolved_pickups: Row[] };
 
-/** The tables the old Summary carried below the matrix: the two cash statements, the bills / transactions two-sided controls, the
- * store-wise sale-and-cash sheet by date (each date opening onto its stores), the matched bills and the controls in full. */
+/** The tables below the cards: the bills / transactions two-sided controls, the Store Task summary, and one dock row of three collapsed sections - the
+ * store-wise sale-and-cash sheet by date (each date opening onto its stores), the matched bills and the controls in full. The cash statements are the
+ * Cash Position card (CashPositionCard.tsx). */
 export function SummaryTables({ data }: { data: Summary }) {
   return (
     <>
-      <CashStatements cash={data.cash} />
+      <MatrixControls data={data} />
       <MatchStrip />
       <TaskSummary />
-      <ByDate />
-      <Matched />
-      <DataNotes data={data} />
+      <div className="dock">
+        <ByDate />
+        <Matched />
+        <DataNotes data={data} />
+      </div>
     </>
-  );
-}
-
-/* ---------------------------------------------------------------- the two cash statements */
-const cashPanel = (metric: string, crumb: string): Level => ({ kind: "panel", panel: "cash", query: { metric }, crumb });
-
-function Line({ label, value, sign, to }: { label: string; value: unknown; sign?: string; to?: Level }) {
-  const drill = useDrill();
-  return (
-    <div className="stmt-line">
-      <span>
-        {sign ? <b className="stmt-sign">{sign}</b> : null}
-        {label}
-      </span>
-      {to && Number(value) !== 0 ? (
-        <button type="button" className="amount-link numeric" title="Click to see what is behind this amount" onClick={() => drill.open(to)}>{money(value)}</button>
-      ) : (
-        <b className="numeric">{money(value)}</b>
-      )}
-    </div>
-  );
-}
-
-function ResultAmount({ value, to }: { value: unknown; to: Level }) {
-  const drill = useDrill();
-  if (!Number(value)) return <b className="numeric">{money(value)}</b>;
-  return <button type="button" className="amount-link numeric" title="Click to see what is behind this amount" onClick={() => drill.open(to)}>{money(value)}</button>;
-}
-
-function CashStatements({ cash }: { cash: Row }) {
-  const c = cash ?? {};
-  const income = Number(c["cash_expense_income"] ?? 0);
-  const receivable = Number(c["cash_receivable_net"] ?? 0);
-  return (
-    <section className="section">
-      <div className="section-heading">
-        <div>
-          <h2>Cash position</h2>
-        </div>
-      </div>
-      <div className="stmt-grid">
-        <div className="stmt">
-          <h3>Cash at store</h3>
-          <Line label="Opening balance" value={c["opening_balance"]} to={cashPanel("opening", "Opening balance")} />
-          <Line label="Cash sale" value={c["cash_sale"]} sign="+" to={{ kind: "sale-dates", focus: "cash" }} />
-          <Line label="Cash deposit" value={c["cash_deposit"]} sign="−" to={cashPanel("deposit", "Cash deposit")} />
-          <Line label={income < 0 ? "Net cash expense" : "Net cash income"} value={c["cash_expense_income"]} sign={income < 0 ? "−" : "+"} to={cashPanel("expense", "Expense / income")} />
-          <div className={`stmt-result ${c["matches"] === false ? "stmt-bad" : ""}`}>
-            <span>Closing balance at store</span>
-            <ResultAmount value={c["closing_at_store"]} to={cashPanel("closing", "Closing at store")} />
-          </div>
-        </div>
-        <div className="stmt">
-          <h3>Cash with agency</h3>
-          <Line label="Cash handed over" value={c["cash_deposit"]} to={cashPanel("deposit", "Cash deposit")} />
-          <Line label="Cash credited by bank" value={c["cash_received"]} sign="−" to={cashPanel("received", "Cash received")} />
-          <div className={`stmt-result ${c["matches_receivable"] === false ? "stmt-bad" : receivable > 0.005 ? "stmt-warn" : ""}`}>
-            <span>Cash receivable</span>
-            <ResultAmount value={Math.max(0, receivable)} to={cashPanel("receivable", "Cash receivable")} />
-          </div>
-        </div>
-      </div>
-      {c["matches"] === false ? (
-        <div className="alert alert-danger" role="alert">
-          <b>MISMATCH</b> — Closing balance at store ({money(c["closing_at_store"])}) does not equal the sum of column M for the last date ({money(c["check_closing"])}).
-        </div>
-      ) : null}
-      {c["matches_receivable"] === false ? (
-        <div className="alert alert-danger" role="alert">
-          <b>MISMATCH</b> — Cash receivable ({money(receivable)}) does not agree with the store-day aggregate's own deposit − credit ({money(c["check_receivable"])}).
-        </div>
-      ) : null}
-    </section>
   );
 }
 
@@ -250,7 +180,7 @@ function ByDate() {
   const dates = (data?.rows ?? []).filter((r) => r["date"] !== "TOTAL").map((r) => String(r["date"]));
   const toggle = (d: string) => dateSet.toggle(d);
   return (
-    <Collapsible title="Store-wise sale and cash — by business date" meta={data ? `${n0(dates.length)} business dates` : "Opens onto every store, day by day"} stateKey="summary.section.byDate">
+    <Collapsible card icon={CalendarDays} title="Store-wise sale and cash — by business date" meta={data ? `${n0(dates.length)} business dates` : "Opens onto every store, day by day"} stateKey="summary.section.byDate">
       {!data ? (
         <Skeleton rows={8} height={18} label="Reading the business dates" />
       ) : (
@@ -374,7 +304,7 @@ function Matched() {
   useResetOnChange(JSON.stringify(filter), () => setOffset(0), "summary.seenFilter");
   const { data } = useQuery({ ...apiQuery<{ rows: Row[]; total: number }>(`/summary/matched?${params(filter, { offset, limit: 50 })}`, open), placeholderData: keepPreviousData });
   return (
-    <Collapsible title="Matched bills" meta={data ? `${n0(data.total)} matched bill lines` : "Bills closed by the system or by a person, with the transaction that paid them"} stateKey="summary.section.matched">
+    <Collapsible card icon={CircleCheck} title="Matched bills" meta={data ? `${n0(data.total)} matched bill lines` : "Bills closed by the system or by a person, with the transaction that paid them"} stateKey="summary.section.matched">
       <div className="toolbar-actions">
         <Button variant="secondary" onClick={() => download(`/summary/matched/export?${params(filter)}`).catch((e) => toast.error(String(e.message ?? e)))}>
           <Download size={15} />
@@ -410,14 +340,10 @@ function Matched() {
 }
 
 /* ---------------------------------------------------------------- the controls, in full, and the run's data notes */
-function DataNotes({ data }: { data: Summary }) {
-  const { filter } = useWorkspace();
-  const [open] = useUiState<boolean>("summary.section.dataNotes", false);
-  const { data: c } = useQuery(apiQuery<Controls>(`/summary/controls?${params(filter)}`, open));
+/** A failed Particulars-matrix control is loud and never inside a collapsed card. */
+function MatrixControls({ data }: { data: Summary }) {
   const matrixControls = (Array.isArray(data.matrix["controls"]) ? data.matrix["controls"] : []) as unknown[][];
   const matrixFailed = matrixControls.filter((x) => Array.isArray(x) && x[1] === false);
-  const provisional = Number(data.matrix["provisional_upi_bills"] ?? 0);
-  const failing = c?.controls.filter((x) => !x.holds).length ?? 0;
   return (
     <>
       {matrixFailed.map((x, i) => (
@@ -425,7 +351,19 @@ function DataNotes({ data }: { data: Summary }) {
           <b>Particulars-matrix control does not hold:</b> {String(x[0])} — {String(x[2])}
         </div>
       ))}
-      <Collapsible title={failing ? `Data notes — ${failing} control${failing === 1 ? "" : "s"} failing` : "Data notes"} meta="The controls in full, and what the run noted about its own data" stateKey="summary.section.dataNotes">
+    </>
+  );
+}
+
+function DataNotes({ data }: { data: Summary }) {
+  const { filter } = useWorkspace();
+  const [open] = useUiState<boolean>("summary.section.dataNotes", false);
+  const { data: c } = useQuery(apiQuery<Controls>(`/summary/controls?${params(filter)}`, open));
+  const provisional = Number(data.matrix["provisional_upi_bills"] ?? 0);
+  const failing = c?.controls.filter((x) => !x.holds).length ?? 0;
+  return (
+    <>
+      <Collapsible card icon={Info} title={failing ? `Data notes — ${failing} control${failing === 1 ? "" : "s"} failing` : "Data notes"} meta="The controls in full, and what the run noted about its own data" stateKey="summary.section.dataNotes">
         {!c ? (
           <Skeleton rows={4} height={18} label="Reading the controls" />
         ) : (

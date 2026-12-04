@@ -1925,3 +1925,65 @@ button.task-kpi-count { justify-self: start; text-align: left; }
 .task-tile-sub { font-size: 11px; color: var(--muted-foreground); }
 .task-tile-view { justify-self: end; margin-top: 10px; display: inline-flex; align-items: center; gap: 6px; padding: 6px 16px; border-radius: 999px; background: var(--tile-ink); color: #fff; font-size: 13px; font-weight: 700; text-decoration: none; }
 .task-tile-view:hover { filter: brightness(1.1); }
+
+/* ---- Summary, row 2 and the dock (4 Dec 2026): Cash Position, Store Exposure, collapsed sections, filter cards, Exceptions badge ---- */
+@media (min-width: 1100px) { .summary-grid-cash { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); } }
+
+/* Cash Position: two sub-panels, a green closing bar and an amber receivable bar */
+.cashpos-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 12px; }
+@media (max-width: 640px) { .cashpos-grid { grid-template-columns: minmax(0, 1fr); } }
+.cashpos-panel { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--card); }
+.cashpos-panel h3 { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 0; padding: 8px 12px; font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: oklch(0.32 0.06 220); background: oklch(0.955 0.025 210); }
+.cashpos-panel .stmt-line { padding: 7px 14px; }
+.cashpos-panel .stmt-line:last-of-type { border-bottom: 0; }
+.cashpos-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: auto; padding: 11px 14px; font-size: 13px; font-weight: 700; }
+.cashpos-bar-green { background: oklch(0.93 0.07 150); color: oklch(0.34 0.09 155); }
+.cashpos-bar-amber { background: oklch(0.93 0.08 80); color: oklch(0.42 0.1 65); border-left: 3px solid var(--warning); }
+.cashpos-bar-neutral { background: var(--muted); color: var(--foreground); }
+.cashpos-bar.stmt-bad { color: var(--danger); }
+.cashpos-bar .amount-link { color: inherit; }
+.cashpos-card .alert { margin: 0 12px 12px; }
+
+/* Store Exposure: tools sit in the card header; the table pages, searches and sorts */
+.exposure-card .dash-card2-head { flex-wrap: wrap; row-gap: 8px; }
+.exposure-card .dash-card2-head h2 { flex: 1 1 130px; }
+.exposure-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.exposure-search { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 999px; background: #fff; color: #475569; }
+.exposure-search input { width: 130px; min-height: 0; padding: 0; border: 0; background: transparent; box-shadow: none; outline: none; font-size: 13px; color: #0f172a; }
+.exposure-size { height: 32px; min-height: 32px; padding: 0 8px; border: 0; border-radius: 999px; background: #fff; color: #0f172a; font-size: 13px; font-weight: 600; }
+.exposure-range { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.exposure-step { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: #fff; color: var(--primary); cursor: pointer; }
+.exposure-step:disabled { opacity: .45; cursor: not-allowed; }
+.exposure-card .dash-card2-body .table-scroll { max-height: 560px; }
+.exposure-sort { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: none; color: var(--primary-foreground); font: inherit; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.exposure-store { font-weight: 700; }
+.exposure-table tbody td.exposure-pos { background: oklch(0.93 0.07 150); color: oklch(0.34 0.09 155); font-weight: 700; }
+.exposure-table tbody td.exposure-neg { color: var(--danger); font-weight: 700; }
+.exposure-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted-foreground); }
+
+/* The dock: three collapsed sections in one row; an open one spans the full row below */
+.dock { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 0 0 16px; align-items: start; }
+@media (min-width: 900px) { .dock { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.dock-card { min-width: 0; border: 1px solid var(--border); border-radius: var(--card-radius); background: var(--card); box-shadow: var(--shadow-soft); overflow: hidden; }
+.dock-card.is-open { grid-column: 1 / -1; order: 2; }
+.dock-card-head { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 16px; border: 0; background: none; color: var(--foreground); text-align: left; cursor: pointer; }
+.dock-card-head:hover { background: var(--primary-tint); }
+.dock-card-head > svg:first-child { flex: none; color: var(--primary); }
+.dock-card-head > svg:last-child { flex: none; color: var(--muted-foreground); }
+.dock-card-title { display: grid; flex: 1 1 auto; min-width: 0; }
+.dock-card-title b { font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dock-card-title small { font-size: 12px; color: var(--muted-foreground); }
+.dock-card-body { padding: 12px 16px 16px; border-top: 1px solid var(--border); }
+
+/* The filter row as cards; the Rs / Cr switch and the refresh button follow */
+.filter-card { gap: 2px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: var(--shadow-soft); }
+.filter-card:focus-within { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-tint); }
+.filter-card > span { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; color: var(--muted-foreground); }
+.filter-card select, .filter-card input[type="date"] { min-height: 26px; padding: 2px 0; border: 0; background: transparent; box-shadow: none; outline: none; font-size: 14px; font-weight: 700; color: var(--foreground); }
+.unit-toggle.filter-card { align-self: stretch; padding: 8px 14px; }
+.unit-toggle.filter-card > span { font-size: 13px; }
+.button.refresh-round { align-self: center; flex: none; width: 42px; height: 42px; min-width: 42px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: var(--card); color: var(--primary); box-shadow: var(--shadow-soft); display: inline-grid; place-items: center; }
+.button.refresh-round:hover:not(:disabled) { background: var(--primary-tint); }
+
+/* the open-exceptions count on the Exceptions tab */
+.nav-badge { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--danger); color: #fff; font-size: 11px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
