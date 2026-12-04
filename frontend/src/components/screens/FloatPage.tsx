@@ -3,6 +3,7 @@ import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-quer
 import { AlertTriangle, Download, UploadCloud, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiQuery, download, display, money, params, type Row } from "../../lib/api";
+import { floatPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { useDrill } from "../Drill";
 import { Button, Modal, Pill } from "../ui";
@@ -45,7 +46,7 @@ export function FloatPage() {
   const [dqOpen, setDqOpen] = useState(false);
   const filterKey = JSON.stringify(filter);
   useEffect(() => setOffset(0), [filterKey, view]);
-  const path = `/float?${params(filter, { view, offset, limit: 50 })}`;
+  const path = floatPath(filter, { view, offset });
   const deferred = useDeferredValue(path);
   const { data, isPending, error } = useQuery({ ...apiQuery<FloatResp>(deferred), placeholderData: keepPreviousData });
   const quality = useQuery(apiQuery<Quality>(`/float/data-quality?${params(filter)}`, negOpen || dqOpen));

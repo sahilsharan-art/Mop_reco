@@ -9,6 +9,7 @@ import {
   type Row,
   type TableData,
 } from "../../lib/api";
+import { cmsPath } from "../../lib/paths";
 import { Button, Modal } from "../ui";
 import { DataTable } from "../DataTable";
 import type { Level } from "../Drill";
@@ -18,7 +19,7 @@ export function CmsPage() {
   const { filter } = useWorkspace();
   const qc = useQueryClient();
   const done = () => qc.invalidateQueries();
-  const { data } = useSuspenseQuery(screenQuery(`/cms?${params(filter)}`));
+  const { data } = useSuspenseQuery(screenQuery(cmsPath(filter)));
   const table = data as TableData & { overrides: Row[]; controls: Row[] };
   const [tab, setTab] = useState("deposit chain");
   const [create, setCreate] = useState(false);

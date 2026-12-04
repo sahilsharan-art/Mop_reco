@@ -42,6 +42,7 @@ import {
   type Row,
   type MatrixColumn,
 } from "../lib/api";
+import { screenPath } from "../lib/paths";
 import { useWorkspace } from "./Workspace";
 import { useDrill, type Level } from "./Drill";
 import { Button, Modal, Pill } from "./ui";
@@ -108,20 +109,8 @@ export function Screen({ kind }: { kind: ScreenKind }) {
   useEffect(() => {
     setPage(0);
   }, [filterKey]);
-  const extra = {
-    offset: page * 50,
-    limit: 50,
-    ...(kind === "tasks"
-      ? { search, status, sort: sort || "Overdue first, oldest due" }
-      : {}),
-    ...(kind === "exceptions"
-      ? { status, sort: sort || "Amount (high to low)" }
-      : {}),
-  };
-  const endpoint =
-    kind === "masters"
-      ? `/masters/${master}`
-      : `/${kind === "uploads" ? "uploads" : kind}?${params(filter, extra)}`;
+  // the path comes from the shared builder, so the prefetcher (lib/prefetch.ts) warms exactly the key this screen reads
+  const endpoint = screenPath(kind, filter, { page, search, status, sort, master });
   // the previous result stays on screen while the next one loads (no blank page, no spinner flash on every filter change)
   const deferredEndpoint = useDeferredValue(endpoint);
   const updating = deferredEndpoint !== endpoint;

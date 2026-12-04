@@ -19,6 +19,7 @@ import {
   type TableData,
   display,
 } from "../../lib/api";
+import { matchingPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { Button, Modal, Pill } from "../ui";
 import { DataTable } from "../DataTable";
@@ -33,9 +34,7 @@ export function MatchingPage() {
   const [offset, setOffset] = useState(0);
   const [tab, setTab] = useState("bills");
   const { data } = useSuspenseQuery(
-    screenQuery(
-      `/matching?${params(filter)}&register=${tab === "bills" ? "bills" : "manual"}&search=${encodeURIComponent(search)}&offset=${offset}`,
-    ),
+    screenQuery(matchingPath(filter, { tab, search, offset })),
   );
   const table = data as TableData & { matches: Row[] };
   const [selected, setSelected] = useState<Row | null>(null);

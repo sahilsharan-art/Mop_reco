@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { apiQuery, params } from "../../lib/api";
+import { apiQuery } from "../../lib/api";
+import { taskStoresPath, taskTypesPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { useDrill } from "../Drill";
 
@@ -24,7 +25,7 @@ const KPIS: { key: string; label: string; hint: string; tone: "live" | "done" }[
 export function TaskDashboard({ summary }: { summary: Record<string, unknown> | undefined }) {
   const { filter } = useWorkspace();
   const drill = useDrill();
-  const { data } = useQuery(apiQuery<{ rows: TypeRow[] }>(`/summary/task-types?${params(filter)}`));
+  const { data } = useQuery(apiQuery<{ rows: TypeRow[] }>(taskTypesPath(filter)));
   const tuple = (key: string): [number, number] => {
     const v = summary?.[key];
     return Array.isArray(v) ? [Number(v[0] ?? 0), Number(v[1] ?? 0)] : [0, 0];
@@ -118,7 +119,7 @@ const whole = (v: unknown) => Math.round(Number(v ?? 0)).toLocaleString("en-IN")
  * downloaded store-task summary sheet. Follows the sidebar's dates, region / cluster and store. */
 function StoreWiseSummary() {
   const { filter } = useWorkspace();
-  const { data } = useQuery(apiQuery<StoreWise>(`/summary/task-stores?${params(filter)}`));
+  const { data } = useQuery(apiQuery<StoreWise>(taskStoresPath(filter)));
   return (
     <section className="task-type-card">
       <header>

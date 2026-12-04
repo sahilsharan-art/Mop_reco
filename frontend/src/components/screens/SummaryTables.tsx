@@ -3,6 +3,7 @@ import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { Download, Minus, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { apiQuery, download, display, money, params, type Row, type Summary } from "../../lib/api";
+import { summaryByDatePath, summaryTablesPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { Button } from "../ui";
 import { Collapsible, Grid, Pager } from "./shared";
@@ -127,7 +128,7 @@ function StripLink({ value, text, to }: { value: unknown; text: string; to: Leve
 
 function MatchStrip() {
   const { filter } = useWorkspace();
-  const { data } = useQuery(apiQuery<Tables>(`/summary/tables?${params(filter)}`));
+  const { data } = useQuery(apiQuery<Tables>(summaryTablesPath(filter)));
   if (!data) return <p className="muted">Reading the bills and transactions…</p>;
   const b = data.bills;
   const t = data.txns;
@@ -243,7 +244,7 @@ function ByDate() {
   const { filter } = useWorkspace();
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<string[]>([]);
-  const { data } = useQuery({ ...apiQuery<{ rows: Row[]; date_check: Row[] }>(`/summary/by-date?${params(filter)}`, open), placeholderData: keepPreviousData });
+  const { data } = useQuery({ ...apiQuery<{ rows: Row[]; date_check: Row[] }>(summaryByDatePath(filter), open), placeholderData: keepPreviousData });
   const dates = (data?.rows ?? []).filter((r) => r["date"] !== "TOTAL").map((r) => String(r["date"]));
   const toggle = (d: string) => setExpanded((x) => (x.includes(d) ? x.filter((y) => y !== d) : [...x, d]));
   return (

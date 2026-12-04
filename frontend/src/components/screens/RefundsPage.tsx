@@ -10,6 +10,7 @@ import {
   type TableData,
   display,
 } from "../../lib/api";
+import { refundsPath } from "../../lib/paths";
 import { Button, Modal } from "../ui";
 import { DataTable } from "../DataTable";
 import { ReviewAction } from "../ReviewAction";
@@ -19,7 +20,7 @@ export function RefundsPage() {
   const { filter } = useWorkspace();
   const qc = useQueryClient();
   const done = () => qc.invalidateQueries();
-  const { data } = useSuspenseQuery(screenQuery(`/refunds?${params(filter)}`));
+  const { data } = useSuspenseQuery(screenQuery(refundsPath(filter)));
   const table = data as TableData & { history: Row[] };
   const [tab, setTab] = useState("refunds");
   const [bulk, setBulk] = useState<"refunds" | "refund_folder" | null>(null);

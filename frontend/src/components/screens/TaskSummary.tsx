@@ -2,6 +2,7 @@ import { Fragment, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Minus, Plus } from "lucide-react";
 import { apiQuery, params } from "../../lib/api";
+import { taskTypesPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { Button } from "../ui";
 
@@ -23,7 +24,7 @@ type StoreRows = {
  * single value to total, so its parent row shows a dash. */
 export function TaskSummary() {
   const { filter } = useWorkspace();
-  const { data } = useQuery(apiQuery<{ rows: TypeRow[] }>(`/summary/task-types?${params(filter)}`));
+  const { data } = useQuery(apiQuery<{ rows: TypeRow[] }>(taskTypesPath(filter)));
   const [open, setOpen] = useState<Record<string, boolean>>({});
   if (!data) return <p className="muted">Reading the store tasks…</p>;
   return (

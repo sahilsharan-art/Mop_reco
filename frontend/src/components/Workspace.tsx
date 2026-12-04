@@ -31,6 +31,7 @@ import { PasswordDialog } from "./screens/PasswordDialog";
 import { setUnit, useUnit } from "../lib/unit";
 import { useDataVersionWatcher } from "../lib/dataVersion";
 import { clearPersistedCache } from "../lib/queryPersist";
+import { prefetchScreen, scheduleIdlePrefetch, screenKeyForPath } from "../lib/prefetch";
 import { DrillProvider } from "./Drill";
 import { Button, Pill } from "./ui";
 import { toast } from "sonner";
@@ -125,6 +126,14 @@ export function Workspace() {
   const navigate = useNavigate();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const active = nav.find((x) => x.to === path);
+  // Warm a screen's first-open queries before it is opened: all of them start together, instead of one after another as its sections mount.
+  const warm = (to: string) => {
+    const key = screenKeyForPath(to);
+    if (key) void prefetchScreen(qc, key, filter);
+  };
+  // When the app has been showing a screen for a while, quietly warm the others (one at a time, idle only). A new filter or screen cancels and re-arms it.
+  const currentScreen = screenKeyForPath(path);
+  useEffect(() => scheduleIdlePrefetch(qc, currentScreen, filter), [qc, currentScreen, filter]);
   async function signOut() {
     setBusy(true);
     // Figures are dropped first, so a failed logout request never leaves them behind on a shared PC; we only leave the workspace once the server confirms.
@@ -182,6 +191,10 @@ export function Workspace() {
                 key={x.to}
                 to={x.to}
                 className={path === x.to ? "nav-link active" : "nav-link"}
+                onMouseEnter={() => warm(x.to)}
+                onFocus={() => warm(x.to)}
+                onTouchStart={() => warm(x.to)}
+                onClick={() => warm(x.to)}
               >
                 <x.icon size={16} />
                 {x.label}

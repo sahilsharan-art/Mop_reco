@@ -3,6 +3,7 @@ import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-quer
 import { Download, MessageSquare, Sparkles, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiQuery, download, display, money, params, type Row } from "../../lib/api";
+import { exceptionBillsPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { useDrill } from "../Drill";
 import { Button, Modal, Pill } from "../ui";
@@ -101,7 +102,7 @@ export function ExceptionBills() {
     setOffset(0);
     setEdits({});
   }, [filterKey, status, sort]);
-  const path = `/exceptions/bills?${params(filter, { status, sort, offset, limit: 50 })}`;
+  const path = exceptionBillsPath(filter, { status, sort, offset });
   const deferred = useDeferredValue(path);
   const { data, isPending, error } = useQuery({ ...apiQuery<BillsResp>(deferred), placeholderData: keepPreviousData });
   const second = useQuery(apiQuery<{ rows: Row[] }>(`/exceptions/second-open?${params(filter)}`, secondOpen));
