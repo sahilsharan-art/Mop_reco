@@ -1,6 +1,7 @@
 import { queryOptions } from '@tanstack/react-query';
 import { isAbortError } from './abort';
 import { clearPersistedCache } from './queryPersist';
+import { clearUiState } from './uiStateStore';
 export { isAbortError };
 export type Row = Record<string, unknown>;
 export interface User { id: number; username: string; display_name: string; role: 'admin' | 'user'; active: boolean; must_change_password: boolean; }
@@ -21,7 +22,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
  if (options.method && options.method !== 'GET') headers.set('X-CSRF-Token',csrf());
  // options may carry an AbortSignal (TanStack passes one so a request is cancelled when its page is left); an abort is rethrown as-is, never wrapped in ApiError.
  const response = await fetch('/api/mop'+path, {...options,headers,credentials:'same-origin'});
- if (response.status === 401) clearPersistedCache();
+ if (response.status === 401) { clearPersistedCache(); clearUiState(); }
  if (!response.ok) { const body = await response.json().catch(()=>null); throw new ApiError(response.status,typeof body?.detail==='string'?body.detail:`Request failed (${response.status}).`); }
  return response.json() as Promise<T>;
 }

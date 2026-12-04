@@ -103,6 +103,24 @@ describe("installPersistence", () => {
     expect(s.data.has(PERSIST_KEY)).toBe(true);
   });
 
+  it("a me / bootstrap result at or before the moment of the block does not lift it", async () => {
+    const client = setup(s.storage);
+    const realNow = Date.now;
+    Date.now = () => 1_000_000;
+    try {
+      clearPersistedCache(); // blockedAt = 1,000,000
+    } finally {
+      Date.now = realNow;
+    }
+    await sleep(DELAY * 2);
+    client.setQueryData(["me"], { id: 1 }, { updatedAt: 999_999 }); // before the block
+    client.setQueryData(["bootstrap"], { user: 1 }, { updatedAt: 1_000_000 }); // exactly at the block
+    client.setQueryData(["screen", "/a"], { x: 1 });
+    await sleep(DELAY * 4);
+    expect(s.calls.set).toBe(0);
+    expect(s.data.has(PERSIST_KEY)).toBe(false);
+  });
+
   it("a failed write removes the older snapshot so it cannot be restored later", async () => {
     const f = stubStorage({ failSet: true });
     f.data.set(PERSIST_KEY, "old snapshot");

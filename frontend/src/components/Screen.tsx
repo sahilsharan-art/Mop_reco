@@ -1,5 +1,6 @@
 import type React from "react";
 import { useState, useMemo, useEffect, useDeferredValue } from "react";
+import { useUiState, useResetOnChange } from "../lib/uiState";
 import { useSuspenseQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Search,
@@ -90,12 +91,15 @@ export function Screen({ kind }: { kind: ScreenKind }) {
   const drill = useDrill();
   const { filter, bootstrap } = useWorkspace();
   const qc = useQueryClient();
-  const [page, setPage] = useState(0);
-  const [search, setSearch] = useState("");
-  const [searchInput, setSearchInput] = useState("");
-  const [status, setStatus] = useState("");
-  const [sort, setSort] = useState("");
-  const [master, setMaster] = useState(bootstrap.masters[0]?.key ?? "store");
+  // what the person chose on this screen is remembered across visits and a refresh (lib/uiState.ts); modals and busy flags are not
+  const k = (field: string) => `screen.${kind}.${field}`;
+  const [page, setPage] = useUiState<number>(k("page"), 0);
+  const [searchInput, setSearchInput] = useUiState<string>(k("searchInput"), "");
+  // the debounced copy starts as the restored text, so a restored search applies at once instead of after the delay
+  const [search, setSearch] = useState(searchInput);
+  const [status, setStatus] = useUiState<string>(k("status"), "");
+  const [sort, setSort] = useUiState<string>(k("sort"), "");
+  const [master, setMaster] = useUiState<string>(k("master"), bootstrap.masters[0]?.key ?? "store");
   const [selected, setSelected] = useState<Row | null>(null);
   const [showUpload, setShowUpload] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
@@ -106,9 +110,8 @@ export function Screen({ kind }: { kind: ScreenKind }) {
     return () => clearTimeout(t);
   }, [searchInput]);
   const filterKey = JSON.stringify(filter);
-  useEffect(() => {
-    setPage(0);
-  }, [filterKey]);
+  // only a CHANGE of the filter resets the page: a page restored on mount must stay, but a filter changed while this screen was away still resets it
+  useResetOnChange(filterKey, () => setPage(0), k("seenFilter"));
   // the path comes from the shared builder, so the prefetcher (lib/prefetch.ts) warms exactly the key this screen reads
   const endpoint = screenPath(kind, filter, { page, search, status, sort, master });
   // the previous result stays on screen while the next one loads (no blank page, no spinner flash on every filter change)
@@ -119,10 +122,10 @@ export function Screen({ kind }: { kind: ScreenKind }) {
   const summary = data as Summary;
   const [withdraw, setWithdraw] = useState<Row | null>(null);
   const [bulkReplies, setBulkReplies] = useState(false);
-  const [localSort, setLocalSort] = useState<{
+  const [localSort, setLocalSort] = useUiState<{
     key: string;
     desc: boolean;
-  } | null>(null);
+  } | null>(k("localSort"), null);
   const rows = useMemo(() => {
     let items = [...(table.rows ?? [])];
     if (search && kind !== "tasks")

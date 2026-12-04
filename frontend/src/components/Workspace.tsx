@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import {
   Link,
   Outlet,
@@ -31,6 +31,8 @@ import { PasswordDialog } from "./screens/PasswordDialog";
 import { setUnit, useUnit } from "../lib/unit";
 import { useDataVersionWatcher } from "../lib/dataVersion";
 import { clearPersistedCache } from "../lib/queryPersist";
+import { clearUiState, useScrollMemory, useUiState } from "../lib/uiState";
+import { sanitizeFilter } from "../lib/workspaceFilter";
 import { prefetchScreen, resumePrefetch, scheduleIdlePrefetch, screenKeyForPath, suspendPrefetch } from "../lib/prefetch";
 import { DrillProvider } from "./Drill";
 import { Button, Pill } from "./ui";
@@ -93,15 +95,23 @@ function Notices({ filter, latestRun }: { filter: Filter; latestRun: number | nu
 }
 export function Workspace() {
   const { data: bootstrap } = useSuspenseQuery(bootstrapQuery);
-  const [filter, setFilter] = useState<Filter>({
-    run_id: String(bootstrap.run_id ?? ""),
-    date_from: bootstrap.date_from,
-    date_to: bootstrap.date_to,
-    store: "",
-    region: "",
-    cluster: "",
-  });
-  const [draft, setDraft] = useState(filter);
+  const defaults = useMemo<Filter>(
+    () => ({
+      run_id: String(bootstrap.run_id ?? ""),
+      date_from: bootstrap.date_from,
+      date_to: bootstrap.date_to,
+      store: "",
+      region: "",
+      cluster: "",
+    }),
+    [bootstrap.run_id, bootstrap.date_from, bootstrap.date_to],
+  );
+  // The applied filter and the one being edited are remembered across screens and a refresh (sign-out clears them). What was remembered is checked
+  // against the server's current runs, dates and stores, so a run or store that is gone falls back to the default instead of breaking every screen.
+  const [storedFilter, setFilter] = useUiState<Filter>("workspace.filter", defaults);
+  const [storedDraft, setDraft] = useUiState<Filter>("workspace.draft", defaults);
+  const filter = useMemo(() => sanitizeFilter(storedFilter, bootstrap, defaults), [storedFilter, bootstrap, defaults]);
+  const draft = useMemo(() => sanitizeFilter(storedDraft, bootstrap, defaults), [storedDraft, bootstrap, defaults]);
   // no Apply button: a change to any filter refreshes the screens. Dates apply once both are set and in order (or both are empty = the run's whole range).
   useEffect(() => {
     if (JSON.stringify(draft) === JSON.stringify(filter)) return;
@@ -125,6 +135,7 @@ export function Workspace() {
   useDataVersionWatcher();
   const navigate = useNavigate();
   const path = useRouterState({ select: (s) => s.location.pathname });
+  useScrollMemory(path);
   const active = nav.find((x) => x.to === path);
   // Warm a screen's first-open queries before it is opened: all of them start together, instead of one after another as its sections mount.
   const warm = (to: string) => {
@@ -144,8 +155,13 @@ export function Workspace() {
     // Figures are dropped first, so a failed logout request never leaves them behind on a shared PC; we only leave the workspace once the server confirms.
     clearPersistedCache();
     qc.clear();
+    clearUiState();
     try {
       await api("/auth/logout", { method: "POST" });
+      // a request that started after the first clear may have refilled the cache or the remembered screen state: drop it again before leaving
+      clearPersistedCache();
+      qc.clear();
+      clearUiState();
       await navigate({ to: "/login" });
     } catch (e) {
       resumePrefetch();
