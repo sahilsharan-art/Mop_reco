@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { addIds, changedSince, pickAllowed, scrollTarget, toggleId } from "../src/lib/uiState";
+import { addIds, changedSince, pickAllowed, scrollFallback, scrollTarget, toggleId } from "../src/lib/uiState";
 import { createUiStore } from "../src/lib/uiStateStore";
-import { expandFilter, hydrateFilter, sanitizeFilter, toStored, type BootstrapFacts, type FilterShape } from "../src/lib/workspaceFilter";
+import { expandFilter, hydrateFilter, sameFilter, sanitizeFilter, toStored, type BootstrapFacts, type FilterShape } from "../src/lib/workspaceFilter";
 
 describe("scrollTarget", () => {
   it("is reachable once the page is tall enough", () => {
@@ -120,9 +120,38 @@ describe("sanitizeFilter", () => {
   });
   it("empty dates mean the defaults; one empty, reversed or garbled falls back", () => {
     expect(sanitizeFilter({ ...chosen, date_from: "", date_to: "" }, facts, defaults).date_to).toBe(defaults.date_to);
-    expect(sanitizeFilter({ ...chosen, date_to: "" }, facts, defaults).date_from).toBe(defaults.date_from);
     expect(sanitizeFilter({ ...chosen, date_from: "2026-08-01", date_to: "2026-07-01" }, facts, defaults).date_from).toBe(defaults.date_from);
     expect(sanitizeFilter({ ...chosen, date_from: "garbage" }, facts, defaults).date_to).toBe(defaults.date_to);
+  });
+  it("one explicit date plus one default date is kept, in both orders", () => {
+    const a = sanitizeFilter({ ...chosen, date_from: "2026-07-01", date_to: "" }, facts, defaults);
+    expect([a.date_from, a.date_to]).toEqual(["2026-07-01", defaults.date_to]);
+    const b = sanitizeFilter({ ...chosen, date_from: "", date_to: "2026-07-31" }, facts, defaults);
+    expect([b.date_from, b.date_to]).toEqual([defaults.date_from, "2026-07-31"]);
+  });
+  it("an explicit date outside the range, with a default partner, sends both back to the defaults", () => {
+    const out = sanitizeFilter({ ...chosen, date_from: "2026-01-01", date_to: "" }, facts, defaults);
+    expect([out.date_from, out.date_to]).toEqual([defaults.date_from, defaults.date_to]);
+  });
+  it("a pair that is reversed after expansion falls back to the defaults", () => {
+    const out = sanitizeFilter({ ...chosen, date_from: "2026-12-01", date_to: "" }, facts, defaults);
+    expect([out.date_from, out.date_to]).toEqual([defaults.date_from, defaults.date_to]);
+    const rev = sanitizeFilter({ ...chosen, date_from: "", date_to: "2026-03-01" }, facts, defaults);
+    expect([rev.date_from, rev.date_to]).toEqual([defaults.date_from, defaults.date_to]);
+  });
+  it("toStored, expandFilter and sanitizeFilter round-trip stably (idempotent)", () => {
+    for (const f of [
+      { ...defaults },
+      { ...defaults, date_from: "2026-07-01", store: "ABD" },
+      { ...defaults, date_to: "2026-07-31", region: "R1", cluster: "BR1" },
+      { ...defaults, date_from: "2026-07-01", date_to: "2026-07-31" },
+    ]) {
+      const stored = toStored(f, defaults);
+      const once = sanitizeFilter(stored, facts, defaults);
+      expect(once).toEqual(f);
+      expect(toStored(once, defaults)).toEqual(stored);
+      expect(sanitizeFilter(toStored(once, defaults), facts, defaults)).toEqual(once);
+    }
   });
   it("an unknown store, region or cluster becomes all", () => {
     const out = sanitizeFilter({ ...chosen, store: "ZZZ", region: "R9", cluster: "BR9" }, facts, defaults);
@@ -134,6 +163,31 @@ describe("sanitizeFilter", () => {
   });
 });
 
+describe("sameFilter", () => {
+  it("ignores the run and treats empty dates as the defaults", () => {
+    expect(sameFilter({ ...defaults, run_id: "3" }, defaults, defaults)).toBe(true);
+    expect(sameFilter({ date_from: "", date_to: "", store: "", region: "", cluster: "" }, defaults, defaults)).toBe(true);
+    expect(sameFilter({ ...defaults, store: "ABD" }, { ...defaults, store: "ABD", run_id: "9" }, defaults)).toBe(true);
+  });
+  it("differs on any chosen field", () => {
+    expect(sameFilter({ ...defaults, date_from: "2026-07-01" }, defaults, defaults)).toBe(false);
+    expect(sameFilter({ ...defaults, store: "ABD" }, defaults, defaults)).toBe(false);
+    expect(sameFilter({ ...defaults, cluster: "BR1" }, defaults, defaults)).toBe(false);
+  });
+});
+
+describe("scrollFallback (restore window expired)", () => {
+  it("goes as far as the page reaches, never past the remembered position", () => {
+    expect(scrollFallback(800, 900, 700)).toBe(200);
+    expect(scrollFallback(800, 2000, 700)).toBe(800);
+  });
+  it("nothing saved, or a page shorter than the window, is the top", () => {
+    expect(scrollFallback(0, 2000, 700)).toBe(0);
+    expect(scrollFallback(500, 600, 700)).toBe(0);
+    expect(scrollFallback(Number.NaN, 2000, 700)).toBe(0);
+  });
+});
+
 describe("hydrateFilter (once, at open)", () => {
   const KEY = "workspace.filter";
   it("rewrites a filter saved by an earlier build: drops the run and a frozen default date", () => {
@@ -141,6 +195,13 @@ describe("hydrateFilter (once, at open)", () => {
     s.set(KEY, { run_id: "6", date_from: "2026-04-01", date_to: "2026-11-24", store: "ABD", region: "", cluster: "" });
     hydrateFilter(s, KEY, facts, defaults);
     expect(s.get(KEY, null)).toEqual({ date_from: "", date_to: "", store: "ABD", region: "", cluster: "" });
+  });
+  it("keeps an explicit start with a default end across the open", () => {
+    const s = createUiStore();
+    const saved = { date_from: "2026-07-01", date_to: "", store: "", region: "", cluster: "" };
+    s.set(KEY, saved);
+    hydrateFilter(s, KEY, facts, defaults);
+    expect(s.get(KEY, null)).toEqual(saved);
   });
   it("leaves a clean saved filter, and an empty store, alone", () => {
     const s = createUiStore();

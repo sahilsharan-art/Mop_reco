@@ -54,6 +54,13 @@ export function expandFilter(stored: unknown, defaults: FilterShape): FilterShap
   };
 }
 
+/** True when two filters select the same thing: the run is ignored and "" dates mean the defaults (a saved and an applied filter are comparable). */
+export function sameFilter(a: unknown, b: unknown, defaults: FilterShape): boolean {
+  const x = expandFilter(a, defaults);
+  const y = expandFilter(b, defaults);
+  return x.date_from === y.date_from && x.date_to === y.date_to && x.store === y.store && x.region === y.region && x.cluster === y.cluster;
+}
+
 /**
  * A saved filter, made safe against what the server knows now, then expanded: dates the person chose must both be set, valid, in order and inside the
  * latest run's range (else the run's default dates); a store, region or cluster that no longer exists becomes "all". The run is always the default.
@@ -62,10 +69,14 @@ export function sanitizeFilter(stored: unknown, b: BootstrapFacts, defaults: Fil
   if (!stored || typeof stored !== "object") return expandFilter(null, defaults);
   const s = stored as Record<string, unknown>;
   const okDate = (d: string) => DATE.test(d) && (!b.date_from || !b.date_to || (d >= b.date_from && d <= b.date_to));
+  // In the saved form "" means "the run's default", not "missing": expand first, then check the pair that will actually be used
+  // (so "1 July to the latest date" - an explicit start with a default end - is kept).
   let date_from = str(s.date_from);
   let date_to = str(s.date_to);
   if (date_from || date_to) {
-    if (!(okDate(date_from) && okDate(date_to) && date_from <= date_to)) {
+    const from = date_from || defaults.date_from;
+    const to = date_to || defaults.date_to;
+    if (!(okDate(from) && okDate(to) && from <= to)) {
       date_from = "";
       date_to = "";
     }

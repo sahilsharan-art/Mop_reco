@@ -90,6 +90,12 @@ export function scrollTarget(saved: number, scrollHeight: number, innerHeight: n
   return scrollHeight - innerHeight >= saved ? saved : null;
 }
 
+/** Where to stop when the page never became tall enough in time: as far down as the page goes, but not past the remembered position. */
+export function scrollFallback(saved: number, scrollHeight: number, innerHeight: number): number {
+  const max = Math.max(0, scrollHeight - innerHeight);
+  return saved > 0 ? Math.min(saved, max) : 0;
+}
+
 /** How long a restore keeps waiting for the screen to be tall enough (a cold Summary takes about 5 s on the server; a cached one is instant). */
 export const SCROLL_RESTORE_MS = 4000;
 /** A burst of scrolling is saved once, this long after it stops (not one write per frame). */
@@ -145,7 +151,11 @@ export function useScrollMemory(routeKey: string, ready = true): void {
           return;
         }
       }
-      if (Date.now() - started >= SCROLL_RESTORE_MS) return arm();
+      if (Date.now() - started >= SCROLL_RESTORE_MS) {
+        // out of time: go as far as the page reaches rather than stay wherever the previous route left the window
+        if (!routePending()) window.scrollTo(0, scrollFallback(saved, document.documentElement.scrollHeight, window.innerHeight));
+        return arm();
+      }
       raf = requestAnimationFrame(step);
     };
     raf = requestAnimationFrame(step);

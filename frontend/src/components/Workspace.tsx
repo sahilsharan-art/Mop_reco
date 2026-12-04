@@ -34,7 +34,7 @@ import { useDataVersionWatcher } from "../lib/dataVersion";
 import { clearPersistedCache } from "../lib/queryPersist";
 import { clearUiState, useScrollMemory, useUiState } from "../lib/uiState";
 import { uiStore } from "../lib/uiStateStore";
-import { expandFilter, hydrateFilter, toStored, type StoredFilter } from "../lib/workspaceFilter";
+import { expandFilter, hydrateFilter, sameFilter, toStored, type StoredFilter } from "../lib/workspaceFilter";
 import { prefetchScreen, resumePrefetch, scheduleIdlePrefetch, screenKeyForPath, suspendPrefetch } from "../lib/prefetch";
 import { DrillProvider } from "./Drill";
 import { Button, Pill } from "./ui";
@@ -120,13 +120,18 @@ export function Workspace() {
   // no Apply button: a change to any filter refreshes the screens. Dates apply once both are set and in order (or both are empty = the run's whole range).
   useEffect(() => {
     if (!edit) return;
-    if (JSON.stringify(edit) === JSON.stringify(filter)) {
-      setDraft(null);
+    // nothing to apply: the same selection (the run does not count, "" dates are the defaults). The override is dropped only when no date input is blank,
+    // so a field the person has just cleared is not refilled under them.
+    if (sameFilter(edit, filter, defaults)) {
+      if (edit.date_from && edit.date_to) setDraft(null);
       return;
     }
     const datesOk = (!edit.date_from && !edit.date_to) || (!!edit.date_from && !!edit.date_to && edit.date_from <= edit.date_to);
     if (!datesOk) return;
-    const timer = setTimeout(() => setFilter(edit), 250);
+    const timer = setTimeout(() => {
+      setFilter(edit);
+      setDraft(null); // applied: the inputs follow the applied filter again (a stale override must never be re-applied later)
+    }, 250);
     return () => clearTimeout(timer);
   }, [edit, filter]); // eslint-disable-line react-hooks/exhaustive-deps
   const [password, setPassword] = useState(false);
