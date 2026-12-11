@@ -119,11 +119,20 @@ def _change_password_screen(session, cfg: dict, user, title_html: str, forced: b
                     + ("Choose your own password before you continue" if forced else "Change your password") + "</div>",
                     unsafe_allow_html=True)
         st.caption(f"At least {cfg['min_password_length']} characters, with a letter and a digit, not containing your username.")
+        db_me = session.get(auth.AppUser, user["id"])
+        if auth.needs_code(db_me):
+            st.caption(f"A code is emailed to {auth.mask_email(db_me.email)} and must be typed below.")
+            if st.button("Send code", key="cp_send_code"):
+                try:
+                    st.success("Code sent to " + auth.request_password_code(session, db_me, "change", db_me.display_name, cfg))
+                except auth.AuthError as exc:
+                    st.error(str(exc))
         with st.form("change_pw_form"):
             old = st.text_input("Current (temporary) password" if forced else "Current password", type="password",
                                 key="cp_old", autocomplete="current-password")
             new = st.text_input("New password", type="password", key="cp_new", autocomplete="new-password")
             again = st.text_input("New password again", type="password", key="cp_again", autocomplete="new-password")
+            code = st.text_input("Code from the email", key="cp_code") if auth.needs_code(db_me) else ""
             go = st.form_submit_button("Save password", type="primary", width="stretch")
         if go:
             if new != again:
@@ -132,7 +141,7 @@ def _change_password_screen(session, cfg: dict, user, title_html: str, forced: b
                 try:
                     db_user = session.get(auth.AppUser, user["id"])
                     auth.change_password(session, db_user, old, new, cfg,
-                                         keep_token_hash=auth.token_hash_of(st.session_state[K_TOKEN]))
+                                         keep_token_hash=auth.token_hash_of(st.session_state[K_TOKEN]), code=code)
                     st.session_state[K_USER]["must_change"] = False
                     st.success("Password changed.")
                     st.rerun()
@@ -196,6 +205,7 @@ def account_menu():
             with st.form("menu_change_pw", clear_on_submit=True):
                 old = st.text_input("Current password", type="password", key="mp_old", autocomplete="current-password")
                 new = st.text_input("New password", type="password", key="mp_new", autocomplete="new-password")
+                mp_code = st.text_input("Code from the email (if this account has one)", key="mp_code")
                 go = st.form_submit_button("Change password", width="stretch")
             if go:
                 from mop_reco.db import get_session
@@ -204,7 +214,7 @@ def account_menu():
                 try:
                     cfg = _cfg()
                     auth.change_password(session, session.get(auth.AppUser, u["id"]), old, new, cfg,
-                                         keep_token_hash=auth.token_hash_of(st.session_state[K_TOKEN]))
+                                         keep_token_hash=auth.token_hash_of(st.session_state[K_TOKEN]), code=mp_code)
                     st.success("Password changed.")
                 except auth.AuthError as exc:
                     st.error(str(exc))

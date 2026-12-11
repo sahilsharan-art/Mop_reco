@@ -26,6 +26,7 @@ from mop_reco import exception_tables as et
 from mop_reco import manual_match as mm
 from mop_reco import mop_matrix
 from mop_reco import queries as q
+from mop_reco import sale_basis
 from mop_reco import refunds as rf
 from mop_reco import store_scope
 from mop_reco import store_sheet_source as source
@@ -236,14 +237,13 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period, response_cache, 
         want = (lambda r: True) if mode in ("digital", "total") else (lambda r: r["mode"] == mode)
         src = qp.get("source", "all")
         if mode == "total" and not d and not store:
-            # Total collected = digital matched + cash (banked or held) + self-collected gift vouchers: the matrix's own three figures, each opening its own breakdown
-            m = source.mop_particulars_matrix(s, run.id, lo, hi, st)
+            # Total collected = digital matched + cash (banked or held), the matrix's own two figures, each opening its own breakdown
+            m = sale_basis.restate(source.mop_particulars_matrix(s, run.id, lo, hi, st))
             parts = [("Digital — matched to a gateway transaction", m.total_digital.collected, link("collected", mode="digital")),
-                     ("Cash — banked via CMS or held at store", m.total_cash.collected, {"level": {"kind": "sale-dates", "focus": "cash"}}),
-                     ("Gift vouchers redeemed — self-collected", m.gift_voucher_redeemed, {"level": {"kind": "sale-dates", "focus": "gift_voucher"}})]
+                     ("Cash — banked via CMS or held at store", m.total_cash.collected, {"level": {"kind": "sale-dates", "focus": "cash"}})]
             tot = m.total_sale.collected
             return panel("Total collected", crumb="Total collected", exact={"label": "Collected — whole period", "value": tot},
-                         formula="Collected = digital matched to a gateway transaction + cash sale + gift vouchers (self-collected). Credit notes are not collections.",
+                         formula="Collected = digital matched to a gateway transaction + cash sale. Gift vouchers and credit notes are not part of Total sale, so they are not collections here.",
                          note="Click an amount to see what it is made of.",
                          breakdown={"title": "What was collected", "rows": [{"label": lab, "amount": float(v), "share_pct": (float(v) / tot * 100) if tot else 0.0, "link": lk} for lab, v, lk in parts if v]},
                          export="collected-total")
@@ -561,8 +561,9 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period, response_cache, 
             x["count"] += 1
             x["amount"] += float(r.get("Amount") or 0)
         # one type = one meaning of "amount"; across types (bill value, float, deposit) a single sum would mean nothing, so only the split is shown
-        exact = {"label": f"{ttype or 'Live'} tasks", "value": total} if ttype else None
-        return panel("Store tasks" + (f" — {ttype}" if ttype else ""), crumb="Store tasks", exact=exact,
+        tlabel = tasks.TYPE_LABEL.get(ttype, ttype) if ttype else None
+        exact = {"label": f"{tlabel or 'Live'} tasks", "value": total} if ttype else None
+        return panel("Store tasks" + (f" — {tlabel}" if ttype else ""), crumb="Store tasks", exact=exact,
                      breakdown=None if ttype else {"title": "Live tasks by type (an amount is that type's own: bill value, float, or deposit)", "rows": list(by_type.values())},
                      note="Live = open, replied or under review. A task closes itself when the data clears it.",
                      table=table("Tasks", [col("Task id", "Task"), col("Type", "Type"), col("Store", "Store"), col("Business date", "Date", "date"), col("Detail", "Detail"), col("Amount", "Amount", "money"),

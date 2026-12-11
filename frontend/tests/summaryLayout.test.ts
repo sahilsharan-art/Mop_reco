@@ -21,7 +21,7 @@ describe("the exception strip read", () => {
     expect(keys.some((k) => k.includes(taskTypesPath(f)))).toBe(true);
   });
   it("is read through the path builder, never an inline string", () => {
-    expect(read("components/screens/ExceptionStrip.tsx")).toContain("exceptionStripPath(");
+    expect(read("components/Workspace.tsx")).toContain("exceptionStripPath(");   // the Exceptions tab badge
     expect(read("components/screens/StoreTasksCard.tsx")).toContain("taskTypesPath(");
   });
 });
@@ -35,25 +35,15 @@ describe("the Summary page layout", () => {
     expect(view).toContain("summary-grid");
     expect(view).toContain("Particulars Reconciliation");
     expect(view).toContain("<StoreTasksCard");
-    expect(view).toContain("<ExceptionStrip");
+    expect(view).not.toContain("ExceptionStrip");   // the red strip was removed from the Summary (2026-12-04)
   });
   it("keeps every Particulars drill link", () => {
     for (const k of ["sale-dates", 'panel("collected"', 'panel("open-bills"', 'kind: "mdr"']) expect(view).toContain(k);
     expect(view).toContain("amount-link");
   });
-  it("the strip says View Details and the tiles carry their three labels", () => {
-    const strip = read("components/screens/ExceptionStrip.tsx");
-    expect(strip).toContain("View Details");
-    expect(strip).toContain("Cash Shortage / Excess");
-    expect(strip).toContain("Bill Reconciliation Pending");
-    expect(strip).toContain("Others");
+  it("the tiles carry their three labels", () => {
     const tasks = read("components/screens/StoreTasksCard.tsx");
     for (const l of ["Open Bill", "CMS Not Done", "High Float", "open_bill", "cms_not_done", "high_float"]) expect(tasks).toContain(l);
-  });
-  it("the three strip categories are never added into one total (CLAUDE.md 6.9a)", () => {
-    const strip = read("components/screens/ExceptionStrip.tsx");
-    expect(strip).not.toMatch(/\+\s*d\.(bills_pending|others)/);
-    expect(strip).not.toMatch(/at risk/i);
   });
   it("the Particulars pill follows the unit switch", () => {
     expect(view).toContain("useUnit(");

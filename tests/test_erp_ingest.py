@@ -110,7 +110,7 @@ def test_older_days_come_from_the_cache_and_recent_days_are_pulled_again(wh, mon
     erp_ingest.ingest_pos_from_erp(CONFIG, None, "2026-07-20", "2026-07-20", today=TODAY)
     erp_ingest.ingest_pos_from_erp(CONFIG, None, "2026-11-20", "2026-11-20", today=TODAY)
     before = len(fake.data_queries())
-    df, report = erp_ingest.ingest_pos_from_erp(CONFIG, None, "2026-07-20", "2026-11-20", today=TODAY)
+    df, report = erp_ingest.ingest_pos_from_erp(CONFIG, None, "2026-07-20", "2026-11-20", today=TODAY, reuse_hours=0)       # the original rule (the config now reuses a pull under 20 hours old)
     new = fake.data_queries()[before:]
     pulled = {p[0].date() for p in new}
     # 2026-07-20 is older than the 65-day window and cached: not asked again. Every date from 2026-09-20 on is inside the window.
@@ -186,3 +186,80 @@ def test_the_days_to_pull_rule():
     assert erp_ingest.days_to_pull(days, manifest, TODAY, 65, part) == days
     manifest["days"]["2026-07-20"]["rows"] = 0                                       # an empty cached day needs no partition
     assert erp_ingest.days_to_pull(days, manifest, TODAY, 65, part) == days[1:]
+
+
+class _FlakyErp(Erp):
+    """Fails the data read of one chosen day a set number of times (the shared ERP server cancelling a statement)."""
+    def __init__(self, *a, bad_day=None, failures=1, **k):
+        super().__init__(*a, **k)
+        self.bad_day, self.failures_left = bad_day, failures
+
+    def execute(self, sql, params=None):
+        s = " ".join(sql.split()).lower()
+        if self.bad_day and "from gold_mop.pos_bill_lines where business_date" in s and params and params[0] == self.bad_day and self.failures_left > 0:
+            self.failures_left -= 1
+            raise RuntimeError("canceling statement due to statement timeout")
+        return super().execute(sql, params)
+
+
+def _flaky(monkeypatch, bad_day, failures):
+    fake = _FlakyErp(POS_FULL, bills_on(datetime(2026, 11, 22)) + bills_on(datetime(2026, 11, 23)), bad_day=bad_day, failures=failures)
+    monkeypatch.setattr(erp, "connect", lambda *a, **k: fake)
+    monkeypatch.setattr(erp_ingest.time, "sleep", lambda s: None)
+    return fake
+
+
+def test_a_day_that_times_out_is_read_again_when_retries_are_asked_for(wh, monkeypatch):
+    _flaky(monkeypatch, datetime(2026, 11, 22), failures=1)
+    df, report = erp_ingest.ingest_pos_from_erp(CONFIG, None, date(2026, 11, 22), date(2026, 11, 23), today=TODAY, retries=1, skip_failed=True)
+    assert report.breakdown["erp_failed_days"] == []
+    assert sorted(pd.to_datetime(df["business_date"]).dt.date.unique()) == [date(2026, 11, 22), date(2026, 11, 23)]
+
+
+def test_a_day_that_keeps_failing_is_skipped_named_and_left_unpulled_while_the_others_load(wh, monkeypatch):
+    _flaky(monkeypatch, datetime(2026, 11, 22), failures=99)
+    df, report = erp_ingest.ingest_pos_from_erp(CONFIG, None, date(2026, 11, 22), date(2026, 11, 23), today=TODAY, retries=1, skip_failed=True)
+    assert report.breakdown["erp_failed_days"] == ["2026-11-22"]
+    assert "2026-11-22" in " ".join(report.notes)
+    assert sorted(pd.to_datetime(df["business_date"]).dt.date.unique()) == [date(2026, 11, 23)]
+    manifest = json.loads((wh / "pos_bill_wise" / "_erp_manifest.json").read_text())
+    assert "2026-11-22" not in manifest["days"] and "2026-11-23" in manifest["days"]      # the next fetch reads the failed day again
+
+
+def test_without_the_options_a_failed_day_still_stops_the_load_as_a_run_requires(wh, monkeypatch):
+    _flaky(monkeypatch, datetime(2026, 11, 22), failures=99)
+    with pytest.raises(RuntimeError, match="statement timeout"):
+        erp_ingest.ingest_pos_from_erp(CONFIG, None, date(2026, 11, 22), date(2026, 11, 23), today=TODAY)
+
+
+def test_a_day_read_from_the_erp_recently_is_not_read_again_when_reuse_hours_is_set(tmp_path):
+    from datetime import timedelta
+    part = tmp_path
+    now = datetime(2026, 12, 8, 11, 0, 0)
+    days = [date(2026, 12, 6), date(2026, 12, 7), date(2026, 12, 8)]
+    for d in days[:2]:
+        pd.DataFrame({"x": [1]}).to_parquet(part / f"{d.isoformat()}.parquet")
+    manifest = {"days": {
+        "2026-12-06": {"pulled_at": (now - timedelta(hours=4)).isoformat(), "rows": 1},      # this morning: reused
+        "2026-12-07": {"pulled_at": (now - timedelta(hours=30)).isoformat(), "rows": 1},     # yesterday: read again
+    }}                                                                                       # 08/12 never pulled: read
+    assert erp_ingest.days_to_pull(days, manifest, date(2026, 12, 8), 65, part, reuse_hours=20, now=now) == [date(2026, 12, 7), date(2026, 12, 8)]
+    assert erp_ingest.days_to_pull(days, manifest, date(2026, 12, 8), 65, part, reuse_hours=0, now=now) == days          # off: the original rule
+    (part / "2026-12-06.parquet").unlink()                                                    # a reused day whose partition is gone is read
+    assert date(2026, 12, 6) in erp_ingest.days_to_pull(days, manifest, date(2026, 12, 8), 65, part, reuse_hours=20, now=now)
+
+
+def test_a_run_uses_a_pull_made_hours_ago_and_reads_only_what_is_new(wh, monkeypatch):
+    recent, newest = datetime(2026, 11, 20), datetime(2026, 11, 21)
+    fake = use(monkeypatch, Erp(POS_FULL, bills_on(recent) + bills_on(newest)))
+    erp_ingest.ingest_pos_from_erp(CONFIG, None, "2026-11-20", "2026-11-20", today=TODAY, reuse_hours=0)     # the morning fetch
+    before = len(fake.data_queries())
+    df, report = erp_ingest.ingest_pos_from_erp(CONFIG, None, "2026-11-20", "2026-11-21", today=TODAY)        # a run: config reuse = 20 hours
+    pulled = {p[0].date() for p in fake.data_queries()[before:]}
+    assert pulled == {date(2026, 11, 21)}                                                                     # only the day never pulled is read
+    assert len(df) == 2 * len(BILLS)                                                                          # the reused day is still in the data
+
+
+def test_the_config_turns_reuse_on_and_the_fetch_never_reuses():
+    assert erp_ingest.reuse_pull_hours(CONFIG) == 20
+    assert 'reuse_hours=0' in (Path(__file__).resolve().parents[1] / "scripts" / "erp_daily_fetch.py").read_text(encoding="utf-8")

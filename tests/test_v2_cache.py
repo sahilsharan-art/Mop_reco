@@ -589,6 +589,7 @@ def test_notices_reflect_a_change_in_the_source_folders_after_any_successful_wri
         probes.append(1)
         return rc.month_statuses({k: set(v) for k, v in on_disk['files'].items()}, a, b)
     monkeypatch.setattr(rc, 'readiness_for_run', probe)
+    monkeypatch.setattr(rc, 'month_notices_enabled', lambda raw: True)   # the banner is off by default (2026-12-07); this test is about its cache
 
     def february():
         body = c.get('/api/mop/notices').json()
@@ -601,3 +602,16 @@ def test_notices_reflect_a_change_in_the_source_folders_after_any_successful_wri
     assert c.post('/api/mop/tasks/1', headers=h, json={'action': 'remark', 'text': 'Any successful write'}).status_code == 200
     after = february()
     assert after != before and len(probes) == 2                      # the next /notices re-probed the folders and shows the new file
+
+
+def test_notices_carry_no_month_readiness_banner_by_default(setup, monkeypatch):
+    """Operator, 2026-12-07: no "December is incomplete" banner, even when a month after the run holds some sources."""
+    import api_v2_notices
+    from datetime import date
+    from mop_reco import run_coverage as rc
+    c, f = setup
+    login(c)
+    api_v2_notices._readiness_cache.clear()
+    monkeypatch.setattr(rc, 'readiness_for_run', lambda config, a, b: rc.month_statuses({'pos_bill_wise': {date(2026, 2, 3)}}, a, b))
+    keys = [n['key'] for n in c.get('/api/mop/notices').json()['notices']]
+    assert not [k for k in keys if k.startswith('month_')]

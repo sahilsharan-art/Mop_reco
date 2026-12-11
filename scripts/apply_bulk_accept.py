@@ -1,6 +1,6 @@
 """Apply the system's own exact and split suggestions (the two Accept-all buttons on Exceptions) from the command line.
 
-    python scripts/apply_bulk_accept.py --by "Aditi Agarwal"
+    python scripts/apply_bulk_accept.py --by "BANKING"
 
 Same functions the page calls (bulk_accept.build / apply): every row is re-validated at the moment of applying, each rule is one
 reversible batch, and a manual match closes the bill's exception, the transaction's exception and the open-bill store task together.

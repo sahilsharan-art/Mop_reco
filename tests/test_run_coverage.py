@@ -133,3 +133,12 @@ def test_the_run_page_guard_names_the_months_that_lack_a_required_source():
     assert warning.startswith("October 2026 has no POS and Axis data (Paytm is here)") and "false exceptions" in warning
     assert rc.range_problems(_oct(**{s: _days(date(2026, 4, 1), date(2026, 9, 30)) for s in rc.CHECK_ORDER}),
                              date(2026, 4, 1), date(2026, 9, 30)) == []
+
+
+def test_the_month_readiness_banner_is_off_unless_the_config_turns_it_on():
+    # operator, 2026-12-07: no "December is incomplete" notice; the Run page's range_problems and period_message are separate and unchanged
+    assert rc.month_notices_enabled({}) is False
+    assert rc.month_notices_enabled(None) is False
+    assert rc.month_notices_enabled({"coverage_notices": {"month_readiness": True}}) is True
+    from mop_reco.config import load_config
+    assert rc.month_notices_enabled(load_config().raw) is False

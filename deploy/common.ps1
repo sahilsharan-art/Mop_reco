@@ -88,6 +88,16 @@ function Set-AppEnvironment($s) {
         $erpSecret = Join-Path $script:SecretsDir 'erp.sec'
         if (Test-Path $erpSecret) { $env:MOP_ERP_PASSWORD = Unprotect-Secret $erpSecret }
     }
+    # Email for the password code (CLAUDE.md 6.56). Only when SMTP_HOST is set; the password is secrets\smtp.sec if stored (a relay with no login needs none).
+    if ($s['SMTP_HOST']) {
+        $env:MOP_SMTP_HOST = $s['SMTP_HOST']
+        $env:MOP_SMTP_PORT = $(if ($s['SMTP_PORT']) { $s['SMTP_PORT'] } else { '587' })
+        $env:MOP_SMTP_SECURITY = $(if ($s['SMTP_SECURITY']) { $s['SMTP_SECURITY'] } else { 'starttls' })
+        if ($s['SMTP_USER']) { $env:MOP_SMTP_USER = $s['SMTP_USER'] }
+        if ($s['SMTP_FROM']) { $env:MOP_SMTP_FROM = $s['SMTP_FROM'] }
+        $smtpSecret = Join-Path $script:SecretsDir 'smtp.sec'
+        if (Test-Path $smtpSecret) { $env:MOP_SMTP_PASSWORD = Unprotect-Secret $smtpSecret }
+    }
     $env:PYTHONUNBUFFERED = '1'
 }
 

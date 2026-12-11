@@ -948,6 +948,28 @@ class AppUser(Base):
     last_login_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=False)
     created_by = Column(String, nullable=True)
+    # 2026-12-08: a mailbox for the account. When it is set, a password change or an administrator's reset needs a one-time code
+    # sent to it (auth.request_password_code); with none, the person changes it with the current password as before.
+    email = Column(String, nullable=True)
+    require_code = Column(Boolean, nullable=True, default=False)      # True = a password change / reset needs the emailed code (BANKING)
+    # 2026-12-08: the screens this person may open, as a JSON list; NULL = every screen (mop_reco/auth.py SCREENS). Administrators always have all.
+    screens = Column(String, nullable=True)
+
+
+class PasswordCode(Base):
+    """A one-time code emailed for a password change or reset. Only a salted hash of the code is kept; never the code."""
+    __tablename__ = "password_codes"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("app_users.id"), nullable=False, index=True)
+    purpose = Column(String, nullable=False)                    # change | reset
+    code_hash = Column(String, nullable=False)
+    sent_to = Column(String, nullable=False)
+    requested_by = Column(String, nullable=True)
+    created_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    used = Column(Boolean, nullable=False, default=False)
 
 
 class AppSession(Base):
@@ -1123,6 +1145,9 @@ _ADDED_COLUMNS = [
     ("master_versions", "change_note", "TEXT"),
     ("master_versions", "source_kind", "TEXT"),
     ("master_versions", "meta_json", "TEXT"),
+    ("app_users", "email", "TEXT"),
+    ("app_users", "require_code", "BOOLEAN DEFAULT FALSE"),
+    ("app_users", "screens", "TEXT"),
 ]
 
 

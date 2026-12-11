@@ -84,7 +84,7 @@ def build(session, run, date_from: date, date_to: date, store: str | None, confi
             message = rc.period_message(run.id, first, last, date_from, date_to, statuses)
             if message:
                 out.append({"key": "period_outside_run", "level": "warning", "title": "Part of this period is not reconciled", "text": message})
-            for status in statuses or []:
+            for status in (statuses or []) if rc.month_notices_enabled(getattr(config, "raw", None)) else []:
                 if (status.month.year, status.month.month) == (last.year, last.month):
                     continue
                 level, text = rc.month_message(status)

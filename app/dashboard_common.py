@@ -958,7 +958,7 @@ def _coverage_notices(run, first, last, date_from, date_to):
     message = rc.period_message(run.id, first, last, date_from, date_to, statuses)
     if message:
         st.warning(message)
-    for month_status in statuses or []:
+    for month_status in (statuses or []) if rc.month_notices_enabled(config.raw) else []:
         # The month the run itself ends in is already reconciled up to the run's last date; its provisional state is
         # stated by the banner below (parked bills, missing input), not by an invitation to run it.
         if (month_status.month.year, month_status.month.month) == (last.year, last.month):

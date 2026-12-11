@@ -11,7 +11,10 @@ export function RunsPage() {
   const { filter } = useWorkspace();
   const qc = useQueryClient();
   const { data } = useSuspenseQuery(screenQuery("/runs", 10000));
-  const table = data as TableData & { starting: boolean };
+  const table = data as TableData & { starting: boolean; window_days?: number | null };
+  const windowDays = table.window_days ?? null;
+  const [mode, setMode] = useState<"window" | "full">("window");
+  const useWindow = windowDays != null && mode === "window";
   const [lo, setLo] = useState(filter.date_from);
   const [hi, setHi] = useState(filter.date_to);
   const [check, setCheck] = useState<Row | null>(null);
@@ -31,6 +34,7 @@ export function RunsPage() {
           confirmed,
           allow_incomplete_range: override,
           use_stored_masters: stored,
+          window_days: useWindow ? windowDays : null,
         }),
       });
       if (start) {
@@ -100,6 +104,24 @@ export function RunsPage() {
             }}
           />
         </label>
+        {windowDays != null ? (
+          <label>
+            What to reconcile
+            <select
+              value={mode}
+              onChange={(e) => {
+                setMode(e.target.value as "window" | "full");
+                setCheck(null);
+                setConfirmed(false);
+              }}
+            >
+              <option value="window">
+                Last {windowDays} days only (earlier period carried forward)
+              </option>
+              <option value="full">Full period (re-match everything)</option>
+            </select>
+          </label>
+        ) : null}
         <Button
           variant="secondary"
           busy={busy}
@@ -116,6 +138,27 @@ export function RunsPage() {
               {w}
             </div>
           ))}
+          {useWindow && check["window"] ? (
+            (check["window"] as Row)["error"] ? (
+              <div className="alert alert-warning">
+                {String((check["window"] as Row)["error"])}
+              </div>
+            ) : (check["window"] as Row)["base_run"] ? (
+              <div className="alert">
+                Matching {String((check["window"] as Row)["matched_days"])} days
+                from {String((check["window"] as Row)["window_from"])}. The{" "}
+                {String((check["window"] as Row)["carried_days"])} earlier days
+                are carried forward from run{" "}
+                {String((check["window"] as Row)["base_run"])} and are not
+                matched again. If anything in the earlier period changed, choose
+                Full period.
+              </div>
+            ) : (
+              <div className="alert">
+                {String((check["window"] as Row)["note"] ?? "")}
+              </div>
+            )
+          ) : null}
           {check["axis_note"] ? (
             <div className="alert">{String(check["axis_note"])}</div>
           ) : null}
@@ -169,6 +212,7 @@ export function RunsPage() {
             disabled={
               running ||
               !confirmed ||
+              (useWindow && Boolean((check?.["window"] as Row | undefined)?.["error"])) ||
               (warnings.length > 0 && !override) ||
               masters.some(
                 (m) =>

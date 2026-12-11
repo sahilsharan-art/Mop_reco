@@ -267,8 +267,13 @@ auth:
 # The ERP as a source (2026-11-24). A source is switched per environment with MOP_SOURCE_POS / MOP_SOURCE_PTC = erp (SOURCE_POS / SOURCE_PTC in
 # deploy\production.env); the default is the files. The platform re-reads the last 60 days from Oracle every day (bills IT deletes later disappear),
 # so POS days inside this window are pulled from the ERP on every run; older days come from the warehouse cache of earlier ERP pulls.
+# A routine run matches only the last N days and carries the earlier period forward (CLAUDE.md 6.59); the Run page offers 'Full period' for when the earlier period changed.
+run_window_days: 40
+
 erp:
   reread_days: 65
+  # A run does not read again a POS day that was read from the ERP within this many hours (the 07:00 fetch reads the last 40 days each morning, 6.55); 0 = always read again.
+  reuse_pull_hours: 20
   # The ERP holds one row per tender; the Excel export held ONE line per bill x reference-less digital MOP (EDC OTHER). 68 bills on April-October
   # differ, same total amount. true = merge them so R1 reproduces the audited file result; false = keep each tender as its own line.
   merge_reference_less_lines: true
@@ -280,3 +285,8 @@ uploads:
 # Stores whose net Cashier Short/Excess shortage over the period exceeds this many rupees are counted in the Summary's Exceptions strip.
 exception_strip:
   cash_short_threshold: 5000
+
+# Notices about months AFTER the latest run ("December is incomplete ..." / "ready to run"). Off (operator, 2026-12-07): with the ERP fetched every morning the
+# new month's POS and petty cash are always present, so the banner would show daily. The Run page's range check and the "period outside the run" notice stay on.
+coverage_notices:
+  month_readiness: false

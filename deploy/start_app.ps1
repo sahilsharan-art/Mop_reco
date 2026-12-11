@@ -17,7 +17,7 @@ $nas = Test-NasAccess $s['NAS_FOLDER']
 Set-Location $script:Root
 "{0:s} starting on port {1}; database {2}; NAS folder {3}; account {4}" -f (Get-Date), $s['APP_PORT'], $s['DB_HOST'], $s['NAS_FOLDER'], $nas.account | Add-Content $log
 
-$argList = @('-m', 'streamlit', 'run', 'app\Summary.py', '--server.port', $s['APP_PORT'], '--server.address', '0.0.0.0',
+$argList = @('-m', 'streamlit', 'run', 'app\Summary.py', '--server.port', $s['APP_PORT'], '--server.address', $(if ($s['APP_BIND']) { $s['APP_BIND'] } else { '0.0.0.0' }),
           '--server.headless', 'true')
 $p = Start-Process -FilePath $script:Python -ArgumentList $argList -WorkingDirectory $script:Root -NoNewWindow -PassThru `
         -RedirectStandardOutput ($log + '.out') -RedirectStandardError ($log + '.err')

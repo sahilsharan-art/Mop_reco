@@ -30,12 +30,14 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
-from . import cms_reco, float_tracker, masters
+from . import float_tracker, masters
 from . import store_scope
 from .db import ManualMatch, R1BillLine, StoreDayAgg, StoreTask, StoreTaskEvent
 
 OPEN_BILL, CMS_NOT_DONE, HIGH_FLOAT = "open_bill", "cms_not_done", "high_float"
 TYPES = (OPEN_BILL, CMS_NOT_DONE, HIGH_FLOAT)
+# 2026-12-07: a deposit the bank has not credited is Head Office's to chase, never a store task (see cms_candidates)
+NOT_A_STORE_TASK_REASON = "not a store task: the bank credit is chased by Head Office"
 TYPE_LABEL = {OPEN_BILL: "Open bill", CMS_NOT_DONE: "CMS not done", HIGH_FLOAT: "High float"}
 LABEL_TO_TYPE = {v: k for k, v in TYPE_LABEL.items()}
 
@@ -247,22 +249,20 @@ def cms_absent_dates(last: date) -> set:
 
 
 def cms_candidates(session, run_id: int, sf: pd.DataFrame, config_raw: dict) -> Generated:
-    """CMS not done - two ways a store-day can carry it, merged onto one task per
-    `store|business_date`:
+    """CMS not done - ONE way a store-day carries it, one task per `store|business_date`:
 
     NO DEPOSIT   the day's cash sale was due for deposit by the next banking day (the agency's
                  own working pattern - not Sunday, not a 2nd/4th Saturday, not a holiday) and no
                  deposit voucher appears in that window. Expected = that day's cash sale. It
                  clears when the store later makes a deposit that the agency credited.
-    NOT CREDITED a deposit that the running CMS ledger (cms_reco) still shows outstanding past
-                 its credit due date (T+1 working day - the conservative bound; no per-store
-                 cycle is in any master, see config store_tasks). The outstanding balance is
-                 allocated to the NEWEST deposits first, because the agency clears oldest
-                 first. Expected = the part of that deposit still outstanding.
 
-    Using the running ledger rather than the per-day K (I - J) is deliberate: K shows a phantom
-    shortfall wherever a credit was booked on a different date or store than its deposit
-    (Defect B), and a task to the store for the agency's attribution error is noise.
+    **A deposit the bank has not credited is NOT a store task (2026-12-07, on instruction).** The
+    store did its part - it banked the cash; chasing the bank for the credit is Head Office's own
+    responsibility. That case ("Deposit X not credited by D (X outstanding); N working day(s)
+    outstanding") used to be the second way a store-day carried this task; it is no longer raised,
+    and a task that carried only that fact is closed by the next sync with its true reason
+    (`NOT_A_STORE_TASK_REASON`), history and remarks kept. The bank-credit position is read on CMS
+    Reco, not here.
     """
     out = Generated()
     if sf.empty:
@@ -283,39 +283,9 @@ def cms_candidates(session, run_id: int, sf: pd.DataFrame, config_raw: dict) -> 
             c.amount += amount
             c.detail["reasons"].append(part)
 
-    # --- NOT CREDITED: the running ledger's outstanding balance, newest deposit first
-    ledger = cms_reco.build_ledger(session, run_id)
-    final = (ledger.sort_values("business_date").groupby("store").tail(1).set_index("store")
-             ["closing_receivable"].astype(float).to_dict() if not ledger.empty else {})
     def unverifiable(d, due):
+        """True when the credit window of a deposit made on `d` touches a day the CMS file has no data for."""
         return any(x in absent for x in (d, *[d + timedelta(days=i) for i in range(1, (due - d).days + 1)]))
-
-    for store, block in sf.groupby("store", sort=False):
-        left = float(final.get(store, 0.0))
-        deposits = block[block["cash_deposit"] > EPS]
-        if absent:
-            blind = 0.0
-            for _, r in deposits.iterrows():
-                d = date.fromisoformat(r["business_date"])
-                if unverifiable(d, add_working_days(d, credit_lag)):
-                    blind += float(r["cash_deposit"])
-            left = max(0.0, left - blind)
-        if left <= EPS:
-            continue
-        for _, r in deposits.iloc[::-1].iterrows():
-            if left <= EPS:
-                break
-            d = date.fromisoformat(r["business_date"])
-            due = add_working_days(d, credit_lag)
-            if absent and unverifiable(d, due):
-                continue
-            take = min(float(r["cash_deposit"]), left)
-            left -= take
-            if last <= due:           # still in transit - not late yet
-                continue
-            add(store, r["business_date"], take, {
-                "kind": "not_credited", "deposit": float(r["cash_deposit"]), "outstanding": take,
-                "credit_due": due.isoformat(), "days_outstanding": working_days_between(due, last)})
 
     # --- NO DEPOSIT
     for store, block in sf.groupby("store", sort=False):
@@ -401,6 +371,12 @@ def _close_reason_for(session, task: StoreTask) -> str:
             return "bill matched to a transaction"
         return "bill is no longer in the sale dump"
     if task.task_type == CMS_NOT_DONE:
+        try:
+            kinds = {x.get("kind") for x in (json.loads(task.detail or "{}").get("reasons") or [])}
+        except (TypeError, ValueError):
+            kinds = set()
+        if kinds == {"not_credited"}:      # a bank-credit chase, not a store item: closed because it is not the store's to do, not because it cleared
+            return NOT_A_STORE_TASK_REASON
         return "deposit made and credited"
     return "float is back at or below the threshold"
 

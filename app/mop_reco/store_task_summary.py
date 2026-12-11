@@ -5,7 +5,7 @@
 
 * "Edc other tranx" counts the OPEN-BILL tasks (a bill raised and no payment found) and sums their rupee amount.
 * "High float" counts the high-float tasks and sums the float above threshold.
-* "Cms not deposit" counts the CMS-not-done tasks (no deposit, or deposited and not credited) and sums their amount.
+* "Cms not deposit" counts the CMS-not-done tasks (a day with a cash sale and no deposit; a deposit the bank has not credited is Head Office's to chase, not a task - 2026-12-07) and sums their amount.
 * "open ticket" is a COUNT OF TASKS; "Volume" is the sum of the tasks' rupee amounts.
 
 It reads the SAME filter the Store Task page applies (store, search, type, status, business-date range), through the same

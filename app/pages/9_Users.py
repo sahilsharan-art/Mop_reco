@@ -60,7 +60,7 @@ if "new_temp_pw" not in st.session_state:
     st.session_state["new_temp_pw"] = auth_gate.generate_temp_password()
 with st.form("add_user", clear_on_submit=False):
     c1, c2, c3 = st.columns(3)
-    new_user = c1.text_input("Username", help="Lower-case letters, digits, dot, dash or underscore. For example: aditi.agarwal")
+    new_user = c1.text_input("Email address (their username)", help="Their official email, e.g. name@citykartstores.com or name@citykart.org. They sign in with it and the one-time password you set below, then choose their own.")
     new_name = c2.text_input("Full name", help="Recorded against everything this person does, so it must be unique.")
     new_role = c3.selectbox("Role", auth.ROLES, index=1, help="admin = can manage users; user = everything else in the application.")
     temp = st.text_input("Temporary password", value=st.session_state["new_temp_pw"],
@@ -104,12 +104,20 @@ if users:
             st.rerun()
         except auth.AuthError as exc:
             st.error(str(exc))
+    if auth.needs_code(target):
+        st.caption(f"This account has a mailbox on file ({auth.mask_email(target.email)}). A reset needs a code emailed to it.")
+        if st.button("Send code to the account's mailbox", key="u_send_code"):
+            try:
+                st.success("Code sent to " + auth.request_password_code(session, target, "reset", me["display_name"], cfg))
+            except auth.AuthError as exc:
+                st.error(str(exc))
     with st.form("reset_pw"):
         tmp = st.text_input("New temporary password", value=auth_gate.generate_temp_password(), key="reset_tmp",
                             help="For a forgotten password. Signs them out everywhere; they choose their own at next sign-in.")
+        reset_code = st.text_input("Code from the email", key="reset_code") if auth.needs_code(target) else ""
         if st.form_submit_button("Reset password"):
             try:
-                auth.admin_reset_password(session, target.id, tmp, me["display_name"], cfg)
+                auth.admin_reset_password(session, target.id, tmp, me["display_name"], cfg, code=reset_code)
                 st.success(f"Password reset. Temporary password: **{tmp}** - shown now only.")
             except auth.AuthError as exc:
                 st.error(str(exc))

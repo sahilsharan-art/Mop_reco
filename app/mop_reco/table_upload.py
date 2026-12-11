@@ -42,6 +42,7 @@ logger = logging.getLogger("mop_reco")
 
 TABLE_UPLOAD_REASON_CODE = "table_upload"
 EPS = 0.005
+OPTIONAL_COLUMNS = ('remark_by', 'remark_at')     # system-written columns a filled sheet may leave out
 
 
 # ---------------------------------------------------------------------------
@@ -84,13 +85,18 @@ def read_table_file(file_bytes: bytes, filename: str, expected: list) -> pd.Data
         raise ValueError(f"This does not look like the table's export: no row has the columns "
                          f"{sorted(needed)}. Download the table from this page and fill that file in.")
     names = [canon.get(_cell(c).lower(), _cell(c)) for c in rows[head]]
-    missing = [c for c in expected if c not in names]
+    # remark_by / remark_at are written by the system and never read to act on a row, so a sheet kept without them is still the table (6.53)
+    missing = [c for c in expected if c not in names and c not in OPTIONAL_COLUMNS]
     if missing:
         raise ValueError(f"The file is missing column(s) {missing}. Its columns must be exactly the table's: "
                          f"{expected}.")
     data = [[_cell(c) for c in r] + [""] * (len(names) - len(r)) for r in rows[head + 1:]]
     data = [r[:len(names)] for r in data if any(x for x in r)]
-    return pd.DataFrame(data, columns=names)
+    out = pd.DataFrame(data, columns=names)
+    for c in OPTIONAL_COLUMNS:
+        if c in expected and c not in out.columns:
+            out[c] = ""
+    return out
 
 
 def template_frame(kind: str) -> pd.DataFrame:
@@ -152,7 +158,10 @@ class TablePreview:
 
     @property
     def can_apply(self) -> bool:
-        """All or nothing: a file with ANY rejected row applies nothing."""
+        """A transactions file is ALL OR NOTHING: ANY rejected row applies nothing. An Exception-bills file applies the rows that passed and
+        leaves the rest open with their reasons (CLAUDE.md 6.53) - each bill is its own decision and a bad row cannot make a good one wrong."""
+        if self.kind == "bills":
+            return bool(self.accepted)
         return bool(self.accepted) and not self.rejected
 
     def as_frame(self) -> pd.DataFrame:
@@ -211,6 +220,7 @@ def preview_bills(session, run_id: int, df: pd.DataFrame, progress=None) -> Tabl
                                str(r.get("bill_no", "")).strip(), str(r.get("mop", "")).strip()) for r in records]
     latest = q.latest_remarks(session, keys)
     refs_of = [io_.clean_ref(r.get("Txn 1")) or "" for r in records]
+    refs2_of = [io_.clean_ref(r.get("Txn 2")) or "" for r in records]
     acts = [bool(refs_of[i]) or _remark_change(latest, keys[i], str(records[i].get("remark", "") or "").strip())
             for i in range(len(records))]
     # a transaction or a bill named by two rows of the file is wrong for BOTH rows - the first one is not
@@ -220,6 +230,8 @@ def preview_bills(session, run_id: int, df: pd.DataFrame, progress=None) -> Tabl
         if acts[i]:
             if refs_of[i]:
                 ref_rows[refs_of[i]].append(i + 2)
+            if refs2_of[i] and refs_of[i]:
+                ref_rows[refs2_of[i]].append(i + 2)
             if str(r.get("bill_no", "")).strip():
                 bill_rows[str(r.get("bill_no", "")).strip()].append(i + 2)
     pre.timings["classify"] = time.perf_counter() - t0
@@ -227,12 +239,12 @@ def preview_bills(session, run_id: int, df: pd.DataFrame, progress=None) -> Tabl
     pre.tick(0.1, f"Read {len(records):,} rows; {n_act:,} carry a transaction or a change, "
                   f"{len(records) - n_act:,} skipped as unchanged")
     t1 = time.perf_counter()
-    pools = _Pools(session, [refs_of[i] for i in range(len(records)) if acts[i]])
+    pools = _Pools(session, [t for i in range(len(records)) if acts[i] for t in (refs_of[i], refs2_of[i])])
     pre.tick(0.4, "Searched the warehouse for the transactions in the file")
     pre.timings["transaction_pool"] = time.perf_counter() - t1
     with up.prefetch(session, run_id, bill_nos=[str(records[i].get("bill_no", "")).strip()
                                                 for i in range(len(records)) if acts[i]],
-                     refs=[refs_of[i] for i in range(len(records)) if acts[i]]) as pf:
+                     refs=[t for i in range(len(records)) if acts[i] for t in (refs_of[i], refs2_of[i]) if t]) as pf:
         pre.timings.update({f"prefetch_{k}": v for k, v in pf.timings.items()})
         t2 = time.perf_counter()
         _bill_rows(session, run_id, records, keys, latest, pools, ref_rows, bill_rows, pre)
@@ -248,6 +260,31 @@ def _existing_exception_keys(session, keys) -> set:
         found |= {k for (k,) in session.query(Exception_.exception_key)
                   .filter(Exception_.exception_key.in_(keys[i:i + 500])).all()}
     return found
+
+
+def _validate_split_row(session, bill: dict, ref1: str, ref2: str, pools, record: dict):
+    """A bill paid by TWO transactions (Txn 1 + Txn 2), the same checks as bulk accept's split rule (CLAUDE.md 6.26): each leg found in exactly one
+    gateway, clean, unused, same store, SUCCESS / ACQUIRING; the two different; their amounts add up to the bill EXACTLY. The amounts the sheet states
+    for the two legs must also be what the gateway holds - a figure edited in the file is never trusted. Returns (validation or None, [reasons])."""
+    pool = pd.concat([pools.for_ref(ref1), pools.for_ref(ref2)], ignore_index=True)
+    gateways, why = [], []
+    for ref in (ref1, ref2):
+        hit = mm.identify_gateway(session, bill["business_date"], ref, pool)
+        if hit.found:
+            gateways.append(hit.gateway)
+        else:
+            gateways.append(None)
+            why.append(hit.problem or f"transaction {ref} was not found in the Paytm, Axis or Bajaj data")
+    if why:
+        return None, why
+    validation = mm.validate_split(session, bill, list(zip(gateways, (ref1, ref2))), pool)
+    if not validation.ok or validation.case != mm.CASE_CLEAN:
+        return validation, list(validation.problems or ["not a clean split"])
+    for k, txn in ((1, validation.txn), (2, validation.txn2)):
+        said = _num(record.get(f"Amount {k}"))
+        if said is not None and txn and abs(said - float(txn.get("amount") or 0)) > EPS:
+            why.append(f"the file says Amount {k} {said:,.2f} but the gateway holds {float(txn['amount']):,.2f}")
+    return validation, why
 
 
 def _bill_rows(session, run_id, records, keys, latest, pools, ref_rows, bill_rows, pre):
@@ -302,26 +339,34 @@ def _bill_rows(session, run_id, records, keys, latest, pools, ref_rows, bill_row
 
         validation = None
         if wants_match:
-            if txn2:
-                why.append("Txn 2 is filled: a manual match holds one transaction per bill, so a split payment "
-                           "is decided by hand")
-            if len(ref_rows[ref]) > 1:
-                others = [n for n in ref_rows[ref] if n != pos]
-                why.append(f"transaction {ref} is also on row {', '.join(map(str, others))} of this file - "
-                           "one transaction cannot pay two bills")
+            if txn2 and txn2 == ref:
+                why.append("Txn 1 and Txn 2 are the same transaction")
+            for t in (ref, txn2):
+                if t and len(ref_rows[t]) > 1:
+                    others = [n for n in ref_rows[t] if n != pos]
+                    why.append(f"transaction {t} is also on row {', '.join(map(str, others))} of this file - "
+                               "one transaction cannot pay two bills")
             if bill is not None and is_open and not why:
-                validation = mm.validate_by_id(session, bill, ref, gateway_pool=pools.for_ref(ref))
-                if not validation.ok:
-                    why.extend(validation.problems)
-                elif validation.date_lag_note:
-                    row.why.append(validation.date_lag_note)
+                if txn2:
+                    validation, split_why = _validate_split_row(session, bill, ref, txn2, pools, r)
+                    why.extend(split_why)
+                else:
+                    validation = mm.validate_by_id(session, bill, ref, gateway_pool=pools.for_ref(ref))
+                    if not validation.ok:
+                        why.extend(validation.problems)
+                    elif validation.date_lag_note:
+                        row.why.append(validation.date_lag_note)
         if wants_remark and key and key not in exc_keys:
             why.append("there is no exception for this bill to attach a remark to")
 
         row.why = row.why + why if why else row.why
         row.verdict = "reject" if why else "accept"
+        second = None
+        if txn2 and validation is not None and not why:
+            second = {"gateway": validation.gateway2, "txn_ref": txn2, "amount": float(validation.txn2["amount"])}
         row.payload = {"bill": bill, "ref": ref, "validation": validation, "key": key,
-                       "remark": remark if wants_remark else "", "gateway": getattr(validation, "gateway", None)}
+                       "remark": remark if wants_remark else "", "gateway": getattr(validation, "gateway", None),
+                       "second": second}
 
 
 def preview_txns(session, run_id: int, df: pd.DataFrame, progress=None) -> TablePreview:
@@ -465,7 +510,7 @@ def apply_preview(session, preview: TablePreview, operator: str, file_name: str 
     the file is fixed and uploaded again, never half applied. Returns counts."""
     if not (operator or "").strip():
         raise ValueError("An upload must record who applied it")
-    if preview.rejected:
+    if preview.rejected and preview.kind != "bills":
         raise ValueError(f"{len(preview.rejected)} row(s) were rejected - nothing is applied. "
                          "Fix them and upload the file again.")
     if not preview.accepted:
@@ -475,14 +520,14 @@ def apply_preview(session, preview: TablePreview, operator: str, file_name: str 
     try:
         batch = ManualMatchBatch(created_at=now, operator=operator, source="upload", file_name=file_name,
                                  rows_submitted=len(preview.rows), rows_accepted=len(preview.accepted),
-                                 rows_rejected=0)
+                                 rows_rejected=len(preview.rejected))
         session.add(batch)
         session.flush()
         for row in preview.accepted:
             p = row.payload
             if preview.kind == "bills" and p.get("validation") is not None:
                 mm.record(session, p["bill"], p["gateway"], p["ref"], TABLE_UPLOAD_REASON_CODE, operator,
-                          p["validation"], batch=batch, source="upload", commit=False)
+                          p["validation"], batch=batch, source="upload", commit=False, second=p.get("second"))
                 counts["matched"] += 1
             if preview.kind == "txns" and p.get("match"):
                 mm.record(session, p["bill"], p["gateway"], p["ref"], TABLE_UPLOAD_REASON_CODE, operator,

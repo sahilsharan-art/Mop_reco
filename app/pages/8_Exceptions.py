@@ -763,8 +763,12 @@ def _table_upload(kind: str, title: str, expected_cols: list):
             st.dataframe(shown, hide_index=True, width="stretch",
                          column_config={"why": st.column_config.TextColumn(width="large")})
         if prev.rejected:
-            st.error(f"{len(prev.rejected)} row(s) rejected - listed above with the reason. Nothing is applied "
-                     "until the file has none: fix them and upload again.")
+            if kind == "bills":
+                st.warning(f"{len(prev.rejected)} row(s) rejected - listed above with the reason. They stay open; the rows that "
+                           "passed are applied.")
+            else:
+                st.error(f"{len(prev.rejected)} row(s) rejected - listed above with the reason. Nothing is applied "
+                         "until the file has none: fix them and upload again.")
         operator = confirm_with_operator(
             st.button(f"Apply {fmt_count(len(prev.accepted))} row(s)", type="primary", key=f"tu_apply_{kind}",
                       disabled=not prev.can_apply),

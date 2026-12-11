@@ -52,6 +52,7 @@ function ParkedTable() {
       </div>
       <DataTable
         rows={table.rows}
+        rupees
         columns={[
           "bill_no",
           "store",

@@ -35,6 +35,8 @@ import {
   screenQuery,
   params,
   display,
+  displayCr2,
+  displayExact,
   money,
   api,
   download,
@@ -66,6 +68,7 @@ const ADDITIVE =
 import { ReviewAction } from "./ReviewAction";
 import { BulkUpload } from "./screens/BulkUpload";
 import { SummaryView } from "./screens/SummaryView";
+import { ByDate } from "./screens/ByDateSheet";
 import { TaskDashboard } from "./screens/TaskDashboard";
 import { RecordModal } from "./screens/RecordModal";
 import { MasterModal } from "./screens/MasterModal";
@@ -92,6 +95,12 @@ const STATUS_VALUES: Partial<Record<ScreenKind, string[]>> = {
   tasks: ["open", "replied", "under_review", "closed"],
   exceptions: ["open", "under_investigation", "closed", "auto_resolved"],
 };
+// Store Task: the Type select (value = the API's task_type) - the same three types as the Summary tiles
+const TASK_TYPES: { value: string; label: string }[] = [
+  { value: "open_bill", label: "Open bill" },
+  { value: "cms_not_done", label: "CMS not done" },
+  { value: "high_float", label: "High float" },
+];
 const SORT_VALUES: Partial<Record<ScreenKind, string[]>> = {
   tasks: ["Overdue first, oldest due", "Largest amount"],
   exceptions: ["Amount (high to low)", "Amount (low to high)", "Date (oldest first)", "Date (newest first)", "Store"],
@@ -109,12 +118,16 @@ export function Screen({ kind }: { kind: ScreenKind }) {
   const [search, setSearch] = useState(searchInput);
   const [storedStatus, setStatus] = useUiState<string>(k("status"), "");
   const [storedSort, setSort] = useUiState<string>(k("sort"), "");
+  const [storedType, setType] = useUiState<string>(k("type"), "");
+  const [dateFrom, setDateFrom] = useUiState<string>(k("dateFrom"), "");
+  const [dateTo, setDateTo] = useUiState<string>(k("dateTo"), "");
   const defaultMaster = bootstrap.masters[0]?.key ?? "store";
   const [storedMaster, setMaster] = useUiState<string>(k("master"), defaultMaster);
   // A remembered choice may no longer exist (a master removed, a changed option list). An unknown master would be a 404 that takes the whole screen
   // down with no select left to correct it, so every remembered choice is checked on read and falls back to the default.
   const status = pickAllowed(storedStatus, ["", "all", ...(STATUS_VALUES[kind] ?? [])], "");
   const sort = pickAllowed(storedSort, ["", ...(SORT_VALUES[kind] ?? [])], "");
+  const taskType = pickAllowed(storedType, ["", ...TASK_TYPES.map((t) => t.value)], "");
   const master = pickAllowed(storedMaster, bootstrap.masters.map((m) => m.key), defaultMaster);
   const [selected, setSelected] = useState<Row | null>(null);
   const [showUpload, setShowUpload] = useState(false);
@@ -129,7 +142,7 @@ export function Screen({ kind }: { kind: ScreenKind }) {
   // only a CHANGE of the filter resets the page: a page restored on mount must stay, but a filter changed while this screen was away still resets it
   useResetOnChange(filterKey, () => setPage(0), k("seenFilter"));
   // the path comes from the shared builder, so the prefetcher (lib/prefetch.ts) warms exactly the key this screen reads
-  const endpoint = screenPath(kind, filter, { page, search, status, sort, master });
+  const endpoint = screenPath(kind, filter, { page, search, status, sort, master, type: taskType, dateFrom, dateTo });
   // the previous result stays on screen while the next one loads (no blank page, no spinner flash on every filter change)
   const deferredEndpoint = useDeferredValue(endpoint);
   const updating = deferredEndpoint !== endpoint;
@@ -166,7 +179,7 @@ export function Screen({ kind }: { kind: ScreenKind }) {
     kind === "masters" ? (table.fields ?? []) : (columns[kind] ?? []);
   async function exportData() {
     try {
-      await download(`/export/${kind}?${params(filter, { status, search })}`);
+      await download(`/export/${kind}?${params(filter, kind === "tasks" ? { status, search, task_type: taskType, bdate_from: dateFrom, bdate_to: dateTo } : { status, search })}`);
       toast.success("Export downloaded.");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Export failed.");
@@ -175,6 +188,7 @@ export function Screen({ kind }: { kind: ScreenKind }) {
   if (kind === "summary") return <SummaryView data={summary} />;
   return (
     <div aria-busy={updating} style={updating ? { opacity: 0.6, transition: "opacity .15s" } : undefined}>
+      {kind === "tasks" ? null : (
       <div className="section-heading">
         {/* the page title and its record count are not shown on Store Task and Cash Position (2026-12-03); the buttons stay */}
         {kind === "tasks" || kind === "cash" ? null : (
@@ -194,16 +208,10 @@ export function Screen({ kind }: { kind: ScreenKind }) {
           </div>
         )}
         <div className="toolbar-actions">
-          {["tasks", "cash", "float", "exceptions"].includes(kind) ? (
+          {["cash", "float", "exceptions"].includes(kind) ? (
             <Button variant="secondary" onClick={exportData}>
               <Download size={15} />
               Export all filtered records
-            </Button>
-          ) : null}
-          {kind === "tasks" ? (
-            <Button variant="secondary" onClick={() => setBulkReplies(true)}>
-              <UploadCloud size={15} />
-              Upload store replies
             </Button>
           ) : null}
           {kind === "cash" ? (
@@ -242,12 +250,14 @@ export function Screen({ kind }: { kind: ScreenKind }) {
           ) : null}
         </div>
       </div>
+      )}
       {kind === "masters" && !table.in_database ? (
         <div className="alert alert-warning">
           Masters are still sourced from Excel. Editing stays blocked until the
           existing master migration is complete.
         </div>
       ) : null}
+      {kind === "cash" ? <ByDate /> : null}
       {kind === "tasks" && table.summary ? <TaskDashboard summary={table.summary as Record<string, unknown>} /> : null}
       <div className="table-toolbar">
         <div className="search-field">
@@ -300,6 +310,33 @@ export function Screen({ kind }: { kind: ScreenKind }) {
                 </option>
               ))}
             </select>
+            {kind === "tasks" ? (
+              <>
+                <select
+                  aria-label="Type filter"
+                  value={taskType}
+                  onChange={(e) => {
+                    setType(e.target.value);
+                    setPage(0);
+                  }}
+                >
+                  <option value="">All types</option>
+                  {TASK_TYPES.map((t) => (
+                    <option key={t.value} value={t.value}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+                <label className="toolbar-date">
+                  <span>From</span>
+                  <input type="date" aria-label="Task date from" value={dateFrom} min={filter.date_from || undefined} max={dateTo || filter.date_to || undefined} onChange={(e) => setDateFrom(e.target.value)} />
+                </label>
+                <label className="toolbar-date">
+                  <span>To</span>
+                  <input type="date" aria-label="Task date to" value={dateTo} min={dateFrom || filter.date_from || undefined} max={filter.date_to || undefined} onChange={(e) => setDateTo(e.target.value)} />
+                </label>
+              </>
+            ) : null}
             <select
               aria-label="Sort records"
               value={sort}
@@ -314,7 +351,11 @@ export function Screen({ kind }: { kind: ScreenKind }) {
             </select>
           </>
         ) : null}
-        <span className="toolbar-count">{rows.length} shown</span>
+        <span className="toolbar-count">
+          {kind === "tasks" && typeof table.total === "number" && table.total > rows.length
+            ? `${rows.length.toLocaleString("en-IN")} of ${table.total.toLocaleString("en-IN")} shown - narrow the filters or use Export for all`
+            : `${rows.length.toLocaleString("en-IN")} shown`}
+        </span>
       </div>
       <div className="table-scroll">
         <table className={kind === "tasks" ? "task-grid" : undefined}>
@@ -399,7 +440,7 @@ export function Screen({ kind }: { kind: ScreenKind }) {
                     ) : (
                       (() => {
                         const to = cellDrill(kind, key, row);
-                        const text = kind === "tasks" && key === "Amount" && typeof row[key] === "number" ? plainAmount(row[key]) : display(shown(key, row[key]), key);
+                        const text = kind === "tasks" && key === "Amount" && typeof row[key] === "number" ? plainAmount(row[key]) : (kind === "cash" || kind === "exceptions" ? displayExact : displayCr2)(shown(key, row[key]), key);
                         return to && row[key] ? <button type="button" className="amount-link" onClick={() => drill.open(to)}>{text}</button> : text;
                       })()
                     )}
@@ -449,7 +490,7 @@ export function Screen({ kind }: { kind: ScreenKind }) {
                       {index === 0
                         ? `Page total · ${rows.length}`
                         : nums.length && ADDITIVE.test(key)
-                          ? display(tot, key)
+                          ? (kind === "cash" || kind === "exceptions" ? displayExact : displayCr2)(tot, key)
                           : ""}
                     </td>
                   );
@@ -471,7 +512,7 @@ export function Screen({ kind }: { kind: ScreenKind }) {
           </div>
         ) : null}
       </div>
-      {!["masters", "users", "uploads"].includes(kind) ? (
+      {!["masters", "users", "uploads", "tasks"].includes(kind) ? (
         <div className="pagination">
           <span>
             Page {page + 1} · {table.total ?? 0} records

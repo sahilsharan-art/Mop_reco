@@ -4,7 +4,7 @@ import { clearPersistedCache } from './queryPersist';
 import { clearUiState } from './uiStateStore';
 export { isAbortError };
 export type Row = Record<string, unknown>;
-export interface User { id: number; username: string; display_name: string; role: 'admin' | 'user'; active: boolean; must_change_password: boolean; }
+export interface User { id: number; username: string; display_name: string; role: 'admin' | 'user' | 'viewer'; active: boolean; must_change_password: boolean; needs_code?: boolean; email_masked?: string; screens?: string[]; screens_custom?: boolean; }
 export interface Bootstrap { user: User; run_id: number | null; date_from: string; date_to: string; stores: string[]; hierarchy?: Hierarchy; runs: Row[]; masters: { key: string; title: string }[]; sources: { key: string; title: string; extensions: string[]; month_specific: boolean; note: string }[]; }
 export interface Filter { run_id: string; date_from: string; date_to: string; store: string; region: string; cluster: string; }
 export interface Hierarchy { has_any: boolean; stores: { store: string; region: string; cluster: string }[]; }
@@ -46,6 +46,13 @@ export const money = (v:unknown) => {
   if (currentUnit()!=='crore') return FULL.format(v);
   return `Rs ${(Math.abs(v)>=1e5||v===0?CR2:CR4).format(v/1e7)} Cr`;
 };
+/** Like money(), but Crore is always two decimals (a small amount reads 0.00 Cr here; the exact rupee figure is the cell's tooltip). Full-rupee mode is unchanged. */
+export const moneyCr2 = (v:unknown) => {
+  if (typeof v!=='number') return '—';
+  if (currentUnit()!=='crore') return FULL.format(v);
+  const cr = Math.round((v/1e7)*100)/100;
+  return `Rs ${CR2.format(cr === 0 ? 0 : cr)} Cr`; // a small negative never reads "-0.00"
+};
 const MONEY_KEY = /amount|sale|received|receivable|balance|deposit|expense|value|threshold|collected|voucher|credit_note|exposure/i;
 const COUNT_KEY = /(^|_)(count|records|rows|lines|bills|total|matched|unmatched|n)$|^(row_count|size_bytes|bill_lines)$/i;
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -59,6 +66,12 @@ export function displayDate(v: string): string | null {
 }
 export function display(v:unknown,key=''): string { if(v===null||v===undefined||v==='')return '—';if(typeof v==='boolean')return v?'Yes':'No';if(typeof v==='number'){ if(MONEY_KEY.test(key))return money(v); if(COUNT_KEY.test(key)&&Number.isInteger(v))return new Intl.NumberFormat('en-IN').format(v); return String(v); }if(typeof v==='string'){ const d=displayDate(v); return d ?? v; }if(typeof v==='object')return JSON.stringify(v);return String(v); }
 
-/** The exact rupee figure and its crore equivalent, whatever the Rs / Cr switch says (the drill-down panel always shows both). */
+/** display() for the generic tables: a money column reads two decimals in Crore, however small (the exact rupee figure stays in the API and the exports). */
+export function displayCr2(v:unknown,key=''): string { return typeof v==='number' && MONEY_KEY.test(key) ? moneyCr2(v) : display(v,key); }
+
+/** display() for a table that always reads exact rupees (Rs 1,23,456.00), whatever the Rs / Cr switch says (the Cash Position store table, 2026-12-07). */
+export function displayExact(v:unknown,key=''): string { return typeof v==='number' && MONEY_KEY.test(key) ? fullRupees(v) : display(v,key); }
+
+/** The exact rupee figure and a crore form of it. The drill-down panel shows ONE of them, chosen by the Rs / Cr switch (the exact rupees stay on hover). */
 export const fullRupees = (v: number) => FULL.format(v);
 export const croreText = (v: number) => `Rs ${(Math.abs(v) >= 1e5 || v === 0 ? CR2 : CR4).format(v / 1e7)} Cr`;

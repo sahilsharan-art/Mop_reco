@@ -77,7 +77,7 @@ def test_date_wise_sale_splits_digital_cash_and_other_and_adds_up_to_the_summary
     body = c.get('/api/mop/drill/sale/dates').json()
     day = body['rows'][0]
     assert day['business_date'] == D and day['bills'] == 6                                  # the no-bill row is not a bill
-    assert (day['digital'], day['cash'], day['other'], day['total']) == (2100.0, 40900.0, 300.0, 43300.0)
+    assert (day['digital'], day['cash'], day['other'], day['total']) == (2100.0, 40900.0, 300.0, 43000.0)   # 2026-12-07: total = digital + cash; the gift voucher (other) is beside it
     matrix = c.get('/api/mop/summary').json()['matrix']
     assert body['total']['total'] == pytest.approx(matrix['total_sale']['sale'])            # drill-down and matrix can never disagree
 
@@ -88,7 +88,31 @@ def test_store_wise_sale_for_one_date_has_shares_that_add_to_100(world):
     by = {r['store']: r for r in body['rows']}
     assert by['DEMO-A']['bills'] == 5 and by['DEMO-B']['bills'] == 1 and body['rows'][0]['store'] == 'DEMO-A'
     assert sum(r['share_pct'] for r in body['rows']) == pytest.approx(100.0)
-    assert body['total']['total'] == 43300.0
+    assert body['total']['total'] == 43000.0
+    assert body['bifurcation']['total'] == 43000.0 and body['bifurcation']['excluded'][0] == {'key': 'gift_voucher', 'label': 'Gift voucher redeemed', 'amount': 300.0}
+
+
+def test_store_wise_sale_carries_each_stores_cluster_from_the_store_master(world, monkeypatch):
+    # 2026-12-04: a Cluster column. A store the master gives a cluster shows it; one it does not is Unassigned - never guessed.
+    from mop_reco import masters_db as masters
+    c, f, h = world
+    from api_v2_drill import _cache
+    monkeypatch.setattr(masters, 'current_rows', lambda session, name: [{'store': 'DEMO-A', 'cluster': 'Patna North', 'region': 'R1'}, {'store': 'DEMO-B', 'cluster': '', 'region': ''}])
+    _cache.items.clear()
+    body = c.get(f'/api/mop/drill/sale/stores?business_date={D}').json()
+    assert {r['store']: r['cluster'] for r in body['rows']} == {'DEMO-A': 'Patna North', 'DEMO-B': 'Unassigned'}
+
+
+def test_store_wise_sale_still_answers_when_the_store_master_cannot_be_read(world, monkeypatch):
+    from mop_reco import masters_db as masters
+    c, f, h = world
+    from api_v2_drill import _cache
+    def boom(session, name):
+        raise RuntimeError('master unavailable')
+    monkeypatch.setattr(masters, 'current_rows', boom)
+    _cache.items.clear()
+    r = c.get(f'/api/mop/drill/sale/stores?business_date={D}')
+    assert r.status_code == 200 and {x['cluster'] for x in r.json()['rows']} == {'Unassigned'}
 
 
 def test_a_store_filter_narrows_every_level(world):
@@ -101,13 +125,12 @@ def test_bill_wise_rows_carry_status_and_channel_and_skip_non_bills(world):
     c, f, h = world
     body = c.get(f'/api/mop/drill/sale/bills?business_date={D}&target_store=DEMO-A').json()
     by = {r['bill_no']: r for r in body['rows']}
-    assert set(by) == {'B1', 'B2', 'B3', 'B4', 'B5'}                                            # the no-bill cash row is excluded (CLAUDE.md 6.13)
+    assert set(by) == {'B1', 'B2', 'B3', 'B4'}                       # the no-bill cash row is excluded (CLAUDE.md 6.13); the gift voucher bill B5 is not part of Total sale (2026-12-07)
     assert (by['B1']['channel'], by['B1']['status']) == ('cash', 'Cash')
     assert (by['B2']['channel'], by['B2']['status'], by['B2']['reference']) == ('upi', 'Matched', 'P1')
     assert (by['B3']['channel'], by['B3']['status']) == ('card', 'Matched')                     # Axis is card whatever the MOP name says
     assert (by['B4']['channel'], by['B4']['status']) == ('upi', 'Not matched')                  # provisional UPI until matched
-    assert by['B5']['channel'] == 'other'
-    assert body['total'] == pytest.approx(42000.0)
+    assert body['total'] == pytest.approx(41700.0)
 
 
 def test_a_manual_match_shows_on_the_bill_row(world):
@@ -166,3 +189,30 @@ def test_store_transactions_listing_matches_the_store_row(world):
 def test_signed_out_cannot_read_a_breakdown(setup):
     c, f = setup
     assert c.get('/api/mop/drill/sale/dates').status_code == 401
+
+
+def test_summary_total_sale_excludes_gift_voucher_and_credit_notes_and_the_drill_adds_up_to_it(world):
+    # 2026-12-07: Total sale = Total digital + Total cash. The gift voucher (300 in this world) is no longer inside it.
+    c, f, h = world
+    m = c.get('/api/mop/summary').json()['matrix']
+    assert m['total_sale']['sale'] == pytest.approx(m['total_digital']['sale'] + m['total_cash']['sale']) == pytest.approx(43000.0)
+    assert m['gift_voucher_redeemed'] == 300.0                                     # kept as a memo figure, not added
+    assert m['total_sale']['receivable'] == pytest.approx(m['total_sale']['sale'] - m['total_sale']['collected'])
+    shares = m['upi']['pct'] + m['card']['pct'] + m['total_cash']['pct']
+    assert shares == pytest.approx(100.0, abs=0.2)                                  # the shares are taken against the new Total sale
+    names = [str(x[0]) for x in m['controls']]
+    assert not any('Gift Voucher Redeemed + Credit Note' in n for n in names) and 'UPI + Card + Total cash = Total sale' in names
+    assert all(x[1] for x in m['controls'])
+    body = c.get('/api/mop/drill/sale/dates').json()
+    assert body['total']['total'] == pytest.approx(m['total_sale']['sale'])        # drill-down and matrix can never disagree
+    assert body['formula'] == 'Total sale = Total digital + Total cash'
+
+
+def test_sale_bifurcation_lists_what_is_added_and_what_is_only_shown(world):
+    c, f, h = world
+    b = c.get('/api/mop/drill/sale/dates').json()['bifurcation']
+    assert [(x['key'], x['amount']) for x in b['included']] == [('digital', 2100.0), ('cash', 40900.0)] and b['total'] == 43000.0
+    assert [x['key'] for x in b['excluded']] == ['gift_voucher', 'credit_note_received', 'credit_note_issued']
+    assert sum(x['amount'] for x in b['excluded']) == 300.0                          # shown beside Total sale, not added into it
+    day = c.get(f'/api/mop/drill/sale/stores?business_date={D}').json()['bifurcation']
+    assert day['total'] == 43000.0

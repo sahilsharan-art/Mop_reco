@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -30,9 +31,14 @@ from typing import Optional
 
 from sqlalchemy import func
 
-from .db import AppSession, AppUser, AuthEvent
+from .db import AppSession, AppUser, AuthEvent, PasswordCode
 
-ROLES = ("admin", "user")
+ROLES = ("admin", "user", "viewer")
+ROLE_LABELS = {"admin": "Administrator", "user": "Operator", "viewer": "Viewer (look only)"}
+# The screens a person can be given (2026-12-08). "users" is never ticked: only an administrator opens it. NULL screens on a user = all of these.
+SCREENS = ("summary", "tasks", "cash", "float", "cms", "exceptions", "uploads", "masters", "matching", "refunds", "runs")
+SCREEN_LABELS = {"summary": "Summary", "tasks": "Store Task", "cash": "Cash Position", "float": "Float", "cms": "CMS Review", "exceptions": "Exceptions",
+                 "uploads": "Upload", "masters": "Masters", "matching": "Matching", "refunds": "Refunds", "runs": "Runs"}
 
 DEFAULTS = {
     "min_password_length": 10,
@@ -41,6 +47,11 @@ DEFAULTS = {
     "idle_minutes": 120,
     "absolute_hours": 12,
     "touch_seconds": 60,        # last_seen is written at most this often
+    "code_minutes": 10,         # a password-change code works for this long, once
+    "code_max_attempts": 5,     # wrong guesses before a code is dead
+    "code_resend_seconds": 60,  # the next code cannot be asked for sooner than this
+    "code_max_per_hour": 5,     # codes sent for one account in an hour
+    "email_domains": ["citykartstores.com", "citykart.org"],     # a username that is an email address must end in one of these
 }
 
 # scrypt cost: 2**15 memory-hard. About 50 ms per check on a server - nothing for a person, expensive for a guesser.
@@ -143,16 +154,45 @@ def _active_admins(session) -> int:
     return session.query(func.count(AppUser.id)).filter(AppUser.role == "admin", AppUser.active.is_(True)).scalar() or 0
 
 
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def clean_email(email: Optional[str]) -> Optional[str]:
+    """An email as typed, with every space removed ('Banking@citykartstores .com' -> 'banking@citykartstores.com'), lower-case."""
+    e = re.sub(r"\s+", "", email or "").lower()
+    if not e:
+        return None
+    if not _EMAIL_RE.match(e):
+        raise AuthError(f"'{email}' is not a valid email address.")
+    return e
+
+
 def create_user(session, username: str, display_name: str, role: str, password: str, by: str,
-                must_change: bool = True, cfg: Optional[dict] = None) -> AppUser:
+                must_change: bool = True, cfg: Optional[dict] = None, email: Optional[str] = None,
+                require_code: bool = False, screens=None) -> AppUser:
+    """A username is either the old kind (3-40 characters) or an EMAIL ADDRESS on one of `email_domains` (2026-12-08: people sign in with
+    their official email). An email-address username is also the account's mailbox."""
     cfg = cfg or DEFAULTS
-    username, display_name = normalise_username(username), (display_name or "").strip()
-    if not _USERNAME_RE.match(username):
-        raise AuthError("The username must be 3-40 characters: lower-case letters, digits, dot, dash or underscore.")
+    username, display_name = (username or "").strip(), (display_name or "").strip()
+    if "@" in username:
+        username = clean_email(username)
+        domain = username.rsplit("@", 1)[1]
+        allowed = [d.lower() for d in cfg.get("email_domains", DEFAULTS["email_domains"])]
+        if domain not in allowed:
+            raise AuthError("The email must end in " + " or ".join("@" + d for d in allowed) + ".")
+        email = email or username
+    else:
+        username = normalise_username(username)
+        if not _USERNAME_RE.match(username):
+            raise AuthError("The username must be 3-40 characters (lower-case letters, digits, dot, dash or underscore), or an official email address.")
+    email = clean_email(email)
+    if require_code and not email:
+        raise AuthError("An email address is needed to require the emailed code.")
     if not display_name:
         raise AuthError("A name is required (it is recorded against everything the person does).")
     if role not in ROLES:
         raise AuthError(f"The role must be one of: {', '.join(ROLES)}.")
+    screens = clean_screens(screens)
     if get_user(session, username):
         raise AuthError(f"The username '{username}' is already taken.")
     clash = session.query(AppUser).filter(func.lower(AppUser.display_name) == display_name.lower()).first()
@@ -162,11 +202,69 @@ def create_user(session, username: str, display_name: str, role: str, password: 
     _check_password(password, username, cfg)
     user = AppUser(username=username, display_name=display_name, role=role, password_hash=hash_password(password),
                    must_change_password=bool(must_change), active=True, failed_attempts=0, created_at=datetime.now(),
-                   created_by=by or "")
+                   created_by=by or "", email=email, require_code=bool(require_code),
+                   screens=(json.dumps(screens) if screens is not None else None))
     session.add(user)
-    log_event(session, "user_created", username, f"role={role}; by {by}", commit=False)
+    log_event(session, "user_created", username, f"role={role}; by {by}" + (f"; email {email}" if email else ""), commit=False)
     session.commit()
     return user
+
+
+def set_email(session, user_id: int, email: Optional[str], by: str, cfg: Optional[dict] = None, code: Optional[str] = None):
+    """Set or clear an account's mailbox. With one set, a password change / reset needs a code sent to it.
+    Changing or removing a mailbox that is already on file needs a code sent to the CURRENT one (purpose 'reset'), otherwise an
+    administrator could point the account at their own mailbox and then reset the password."""
+    cfg = cfg or DEFAULTS
+    user = session.get(AppUser, user_id)
+    if user is None:
+        raise AuthError("No such user.")
+    new = clean_email(email)
+    if needs_code(user) and new != user.email:
+        _consume_code(session, user, "reset", code or "", cfg)
+    user.email = new
+    log_event(session, "email_changed", user.username, f"now {user.email or 'none'}; by {by}", commit=False)
+    session.commit()
+
+
+def clean_screens(screens) -> Optional[list]:
+    """None = every screen. Otherwise a non-empty list of known screen names, in the application's own order."""
+    if screens is None:
+        return None
+    wanted = [str(x).strip().lower() for x in screens]
+    bad = [x for x in wanted if x not in SCREENS]
+    if bad:
+        raise AuthError("Unknown screen: " + ", ".join(bad) + ".")
+    if not wanted:
+        raise AuthError("Tick at least one screen - a person with none could sign in and see nothing.")
+    return [x for x in SCREENS if x in wanted]
+
+
+def effective_screens(user: AppUser) -> list:
+    """What the person may open. Administrators: everything, including Users. Others: their ticks, or every screen when none are stored."""
+    if user.role == "admin":
+        return list(SCREENS) + ["users"]
+    try:
+        stored = json.loads(user.screens) if user.screens else None
+    except ValueError:
+        stored = None
+    if stored is None:
+        return list(SCREENS)
+    return [x for x in SCREENS if x in stored]
+
+
+def can_write(user: AppUser) -> bool:
+    """A Viewer looks and never changes anything (every write route refuses them)."""
+    return user.role != "viewer"
+
+
+def set_screens(session, user_id: int, screens, by: str):
+    user = session.get(AppUser, user_id)
+    if user is None:
+        raise AuthError("No such user.")
+    cleaned = clean_screens(screens)
+    user.screens = json.dumps(cleaned) if cleaned is not None else None
+    log_event(session, "screens_changed", user.username, ("screens: " + ", ".join(cleaned) if cleaned is not None else "screens: all") + f"; by {by}", commit=False)
+    session.commit()
 
 
 def list_users(session) -> list:
@@ -208,24 +306,127 @@ def unlock(session, user_id: int, by: str):
     session.commit()
 
 
-def admin_reset_password(session, user_id: int, temp_password: str, by: str, cfg: Optional[dict] = None):
-    """An administrator sets a temporary password; the person must choose their own at the next sign-in."""
+def set_require_code(session, user_id: int, flag: bool, by: str, cfg: Optional[dict] = None, code: Optional[str] = None):
+    """Mark / unmark an account as needing the emailed code. Turning it OFF needs a code sent to the mailbox (otherwise an administrator
+    could switch it off and then reset the password)."""
+    cfg = cfg or DEFAULTS
+    user = session.get(AppUser, user_id)
+    if user is None:
+        raise AuthError("No such user.")
+    if flag and not (user.email or "").strip():
+        raise AuthError("This account has no email address on file.")
+    if not flag and needs_code(user):
+        _consume_code(session, user, "reset", code or "", cfg)
+    user.require_code = bool(flag)
+    log_event(session, "require_code_changed", user.username, f"now {'on' if flag else 'off'}; by {by}", commit=False)
+    session.commit()
+
+
+def mask_email(email: str) -> str:
+    local, _, domain = (email or "").partition("@")
+    return (local[:2] + "***@" + domain) if local else ""
+
+
+def _code_digest(code: str, salt: str) -> str:
+    return hashlib.sha256((salt + ":" + code).encode("utf-8")).hexdigest()
+
+
+def needs_code(user: AppUser) -> bool:
+    """An account marked `require_code` (and with a mailbox) changes or resets its password only with a code emailed to that mailbox."""
+    return bool((user.email or "").strip()) and bool(user.require_code)
+
+
+def request_password_code(session, user: AppUser, purpose: str, requested_by: str, cfg: Optional[dict] = None,
+                          send=None, now: Optional[datetime] = None) -> str:
+    """Email a one-time code to the account's mailbox and return the masked address it went to.
+
+    purpose 'change' = the person changing their own password; 'reset' = an administrator setting a temporary one. Either way
+    the code goes to the ACCOUNT's mailbox, never to the person asking - an administrator cannot reset it without whoever
+    reads that mailbox. A new request ends the earlier unused codes. Limits: one per `code_resend_seconds`, `code_max_per_hour`
+    an hour. The code is never stored, logged or returned - only a salted hash is kept."""
+    cfg = cfg or DEFAULTS
+    now = now or datetime.now()
+    if purpose not in ("change", "reset"):
+        raise AuthError("Unknown code purpose.")
+    if not needs_code(user):
+        raise AuthError("This account does not use an emailed code.")
+    last = session.query(func.max(PasswordCode.created_at)).filter(PasswordCode.user_id == user.id).scalar()
+    if last and (now - last).total_seconds() < int(cfg["code_resend_seconds"]):
+        wait = int(cfg["code_resend_seconds"] - (now - last).total_seconds()) + 1
+        raise AuthError(f"A code was sent a moment ago. Wait about {wait} second(s) before asking for another.")
+    sent_hour = session.query(func.count(PasswordCode.id)).filter(
+        PasswordCode.user_id == user.id, PasswordCode.created_at > now - timedelta(hours=1)).scalar() or 0
+    if sent_hour >= int(cfg["code_max_per_hour"]):
+        raise AuthError("Too many codes were asked for in the last hour. Try again later.")
+    if send is None:
+        from . import mailer
+        send = mailer.send
+    code = "".join(secrets.choice("0123456789") for _ in range(6))
+    salt = secrets.token_hex(8)
+    minutes = int(cfg["code_minutes"])
+    what = "resetting the password of" if purpose == "reset" else "changing the password of"
+    body = (f"Your MOP Reconciliation code is {code}\n\n"
+            f"It is for {what} the account '{user.username}' ({user.display_name}) and works for {minutes} minutes, once.\n"
+            f"Asked for by: {requested_by or user.display_name}.\n\n"
+            "If you did not expect this, do not give the code to anyone and tell the administrator.")
+    try:
+        send(user.email, "MOP Reconciliation - your password code", body)
+    except Exception as exc:  # noqa: BLE001 - mailer.MailError carries a reason fit to show
+        log_event(session, "password_code_not_sent", user.username, f"{purpose}; {type(exc).__name__}")
+        raise AuthError(str(exc)) from exc
+    session.query(PasswordCode).filter(PasswordCode.user_id == user.id, PasswordCode.used.is_(False)).update({"used": True})
+    session.add(PasswordCode(user_id=user.id, purpose=purpose, code_hash=salt + "$" + _code_digest(code, salt), sent_to=user.email,
+                             requested_by=(requested_by or "")[:80], created_at=now, expires_at=now + timedelta(minutes=minutes)))
+    log_event(session, "password_code_sent", user.username, f"{purpose}; to {mask_email(user.email)}; asked by {requested_by}", commit=False)
+    session.commit()
+    return mask_email(user.email)
+
+
+def _consume_code(session, user: AppUser, purpose: str, code: str, cfg: dict, now: Optional[datetime] = None):
+    """Accept the newest unused code of this purpose, once. Raises AuthError (a person-readable reason) otherwise."""
+    now = now or datetime.now()
+    code = re.sub(r"\s+", "", code or "")
+    row = (session.query(PasswordCode).filter(PasswordCode.user_id == user.id, PasswordCode.purpose == purpose,
+                                              PasswordCode.used.is_(False)).order_by(PasswordCode.id.desc()).first())
+    if row is None or not code:
+        raise AuthError("Enter the code emailed to " + mask_email(user.email) + ". Use 'Send code' to get one.")
+    if row.expires_at < now:
+        row.used = True
+        session.commit()
+        raise AuthError("That code has expired. Ask for a new one.")
+    salt, _, want = row.code_hash.partition("$")
+    if not hmac.compare_digest(_code_digest(code, salt), want):
+        row.attempts = (row.attempts or 0) + 1
+        if row.attempts >= int(cfg["code_max_attempts"]):
+            row.used = True
+        log_event(session, "password_code_wrong", user.username, f"{purpose}; {row.attempts} wrong", commit=False)
+        session.commit()
+        raise AuthError("The code is not correct." + (" That code is now cancelled - ask for a new one." if row.used else ""))
+    row.used = True
+
+
+def admin_reset_password(session, user_id: int, temp_password: str, by: str, cfg: Optional[dict] = None, code: Optional[str] = None):
+    """An administrator sets a temporary password; the person must choose their own at the next sign-in.
+    An account with a mailbox on file needs the code emailed to that mailbox (request_password_code, purpose 'reset')."""
     cfg = cfg or DEFAULTS
     user = session.get(AppUser, user_id)
     if user is None:
         raise AuthError("No such user.")
     _check_password(temp_password, user.username, cfg)
+    if needs_code(user):
+        _consume_code(session, user, "reset", code or "", cfg)
     user.password_hash = hash_password(temp_password)
     user.must_change_password = True
     user.failed_attempts, user.locked_until = 0, None
     revoke_user_sessions(session, user.id, commit=False)
-    log_event(session, "password_reset", user.username, f"by {by}", commit=False)
+    log_event(session, "password_reset", user.username, f"by {by}" + ("; code confirmed" if needs_code(user) else ""), commit=False)
     session.commit()
 
 
 def change_password(session, user: AppUser, old_password: str, new_password: str, cfg: Optional[dict] = None,
-                    keep_token_hash: Optional[str] = None):
-    """The person changes their own password. Every OTHER session of theirs ends."""
+                    keep_token_hash: Optional[str] = None, code: Optional[str] = None):
+    """The person changes their own password. Every OTHER session of theirs ends.
+    An account with a mailbox on file also needs the code emailed to it (request_password_code, purpose 'change')."""
     cfg = cfg or DEFAULTS
     if not verify_password(old_password, user.password_hash):
         log_event(session, "password_change_failed", user.username, "wrong current password")
@@ -233,10 +434,12 @@ def change_password(session, user: AppUser, old_password: str, new_password: str
     if old_password == new_password:
         raise AuthError("The new password must be different from the current one.")
     _check_password(new_password, user.username, cfg)
+    if needs_code(user):
+        _consume_code(session, user, "change", code or "", cfg)
     user.password_hash = hash_password(new_password)
     user.must_change_password = False
     revoke_user_sessions(session, user.id, except_token_hash=keep_token_hash, commit=False)
-    log_event(session, "password_changed", user.username, "", commit=False)
+    log_event(session, "password_changed", user.username, "code confirmed" if needs_code(user) else "", commit=False)
     session.commit()
 
 

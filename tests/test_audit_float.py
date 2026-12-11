@@ -61,8 +61,8 @@ def test_negative_float_is_kept_flagged_and_listed_never_floored():
 
 def test_streak_counts_consecutive_high_days_resets_and_never_leaks_between_stores():
     d = [date(2026, 7, k) for k in range(1, 7)]
-    a = [("AAA", d[0], 30000, 0), ("AAA", d[1], 30000, 0), ("AAA", d[2], 5000, 0), ("AAA", d[3], 30000, 0), ("AAA", d[4], 30000, 0), ("AAA", d[5], 30000, 0)]
-    b = [("BBB", d[k], 30000, 0) for k in range(6)]
+    a = [("AAA", d[0], 30000, 1), ("AAA", d[1], 30000, 1), ("AAA", d[2], 5000, 1), ("AAA", d[3], 30000, 1), ("AAA", d[4], 30000, 1), ("AAA", d[5], 30000, 1)]   # a deposit on every day: float exists only after a deposit (2026-12-07)
+    b = [("BBB", d[k], 30000, 1) for k in range(6)]
     g = ft.build_float_grid(sheet(b[:3] + a + b[3:]), CONFIG)           # interleaved and out of order on purpose
     ga = g[g["store"] == "AAA"].sort_values("business_date")
     gb = g[g["store"] == "BBB"].sort_values("business_date")
@@ -71,7 +71,7 @@ def test_streak_counts_consecutive_high_days_resets_and_never_leaks_between_stor
 
 
 def test_per_store_override_replaces_the_default_only_for_that_store():
-    g = ft.build_float_grid(sheet([("OVR", date(2026, 7, 1), "40000", "0"), ("AAA", date(2026, 7, 1), "40000", "0")]), CONFIG)
+    g = ft.build_float_grid(sheet([("OVR", date(2026, 7, 1), "40000", "1"), ("AAA", date(2026, 7, 1), "40000", "1")]), CONFIG)
     assert bool(g.loc[g["store"] == "OVR", "high_float"].iloc[0]) is False and bool(g.loc[g["store"] == "AAA", "high_float"].iloc[0]) is True
     assert float(g.loc[g["store"] == "OVR", "float_threshold"].iloc[0]) == 50000.0
 

@@ -26,6 +26,7 @@ from mop_reco import queries as q
 from mop_reco import store_scope
 from mop_reco import store_sheet as ss
 from mop_reco import store_sheet_source as source
+from mop_reco import store_task_aging as task_aging
 from mop_reco import store_task_summary as task_summary
 from mop_reco import store_tasks as tasks
 from mop_reco import table_upload as tu
@@ -291,7 +292,14 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
             # [Store code, g1 tickets, g1 volume, g2 tickets, g2 volume, g3 tickets, g3 volume] in GROUPS order
             rows.append({"store": rec[0], "cells": [[int(rec[1 + 2 * i]), round(float(rec[2 + 2 * i]), 2)] for i in range(len(groups))]})
         total = [[sum(r["cells"][i][0] for r in rows), round(sum(r["cells"][i][1] for r in rows), 2)] for i in range(len(groups))]
-        return clean({"groups": groups, "rows": rows, "total": total})
+        # aging (days since the task's business date): the oldest task per store and how many tasks fall in each bucket
+        ages = task_aging.aging_by_store(s, date.today(), statuses=tasks.LIVE_STATUSES, **_task_filters(p))
+        empty = {"oldest": 0, "buckets": [0] * len(task_aging.AGING_BUCKETS)}
+        for r in rows:
+            r["aging"] = ages.get(r["store"], empty)
+        aging_total = {"oldest": max([r["aging"]["oldest"] for r in rows], default=0),
+                       "buckets": [sum(r["aging"]["buckets"][i] for r in rows) for i in range(len(task_aging.AGING_BUCKETS))]}
+        return clean({"groups": groups, "rows": rows, "total": total, "aging_buckets": [b[0] for b in task_aging.AGING_BUCKETS], "aging_total": aging_total})
 
     @app.get(prefix + "/summary/exception-strip")
     def summary_exception_strip(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
@@ -351,6 +359,47 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
         by_date = ss.summarise_by_date(frame)
         bad = ss.verify_date_rows_equal_store_sums(frame, by_date)
         return {"rows": clean(by_date), "date_check": clean(bad)}
+
+    SHEET_KEYS = ["total_sale", "digital_sale", "digital_received", "digital_receivable", "opening_balance", "cash_sale", "cash_deposit",
+                  "cash_received", "cash_receivable", "cash_expense_income", "closing_balance"]
+
+    @app.get(prefix + "/summary/by-date/stores")
+    def summary_by_date_stores(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        """Every store-day row of the period in ONE answer, for "Expand all" (one request per date was why it was capped at 31 dates). Compact: the
+        column names once, then [date, store, 11 figures] per row, oldest date first and stores in code order, the same figures `by-date/{day}` gives."""
+        def compute():
+            frame = sheet(s, p)
+            frame = frame[frame["date"] != "TOTAL"] if "date" in frame else frame
+            frame = frame.sort_values(["date", "store"])
+            body = frame[["date", "store"] + SHEET_KEYS].copy()
+            body[SHEET_KEYS] = body[SHEET_KEYS].fillna(0).astype(float)
+            return {"columns": SHEET_KEYS, "rows": body.values.tolist()}
+        return cached_read(response_cache, data_version, request, s, "summary/by-date/stores", compute, run_id=p[0].id)
+
+    @app.get(prefix + "/summary/by-date/export")
+    def summary_by_date_export(p=Depends(period), u=Depends(signed_in), s=Depends(db)):
+        """The table on screen as the audited five-tab workbook (CLAUDE.md 6.9d), built from the SAME rows the screen shows (`sheet`, the stored
+        store-day aggregate with the live digital received) and the controls / excluded types the run stored - never the slow raw rebuild. Exact
+        rupees (not crores), live formulas, text ids."""
+        from mop_reco.store_sheet_export import build_workbook
+        run = s.get(Run, p[0].id)
+        static = source.load_static(run)
+        if static is None:
+            raise HTTPException(409, "This run predates the stored controls; re-run it before exporting.")
+        frame = sheet(s, p)
+        excluded, contribution = static["excluded"], static["contribution"]
+        if p[3]:
+            if "store" in excluded:
+                excluded = excluded[store_scope.mask(excluded["store"], p[3])].copy()
+            if "store" in contribution:
+                contribution = contribution[store_scope.mask(contribution["store"], p[3])].copy()
+        checks = ss.SheetChecks(controls=[ss.Control(key=k, what=w, holds=bool(h), detail=str(d)) for k, w, h, d in static["controls"]])
+        label = f"{p[0].id} ({store_scope.label(p[3])}; Checks cover the whole run)" if p[3] else p[0].id
+        data = build_workbook(frame, ss.summarise_by_date(frame), excluded, run_id=label, run_timestamp=p[0].started_at, date_from=p[1], date_to=p[2],
+                              checks=checks, summary_by_store=ss.summarise_by_store(frame), grand_total=ss.grand_total_row(frame),
+                              contribution=contribution, other_types=static["other_types"])
+        return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="store-wise-by-date_{p[1]}_{p[2]}.xlsx"'})
 
     @app.get(prefix + "/summary/by-date/{day}")
     def summary_day(day: date, request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
@@ -461,8 +510,8 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
     def exception_table_upload(kind: Literal["bills", "transactions"], file: UploadFile = File(...), run_id: int = Form(...),
                                confirm: bool = Form(False), expect_accepted: int = Form(-1), u=Depends(signed_in), s=Depends(db)):
         """The table's own export, filled in (CLAUDE.md 6.23). Every upload is CHECKED first and returns each row's verdict with its
-        reasons; nothing is written unless `confirm` is true, and then ALL OR NOTHING: one rejected row applies nothing, and everything
-        is written in one database transaction. The file is validated again at apply time, so a transaction claimed since the preview is
+        reasons; nothing is written unless `confirm` is true. A TRANSACTIONS file is ALL OR NOTHING (one rejected row applies nothing); a BILLS file applies the rows that
+        passed and leaves the rest open (6.53). Everything accepted is written in one database transaction. The file is validated again at apply time, so a transaction claimed since the preview is
         refused rather than trusted from the earlier check. No override exists on this route."""
         latest_run(s, run_id)
         name = str(file.filename or "")
@@ -488,7 +537,7 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
             if expect_accepted != accepted:
                 raise HTTPException(409, f"The file now checks differently ({accepted} acceptable rows, {expect_accepted} when you reviewed it). Check it again.")
             if not preview.can_apply:
-                raise HTTPException(422, f"{rejected} row(s) are rejected, so nothing is applied. Fix them and upload the file again.")
+                raise HTTPException(422, f"{rejected} row(s) are rejected, so nothing is applied. Fix them and upload the file again." if accepted or kind != "bills" else "No row of this file passed, so there is nothing to apply.")
             try:
                 counts = tu.apply_preview(s, preview, u.display_name, name)
             except ValueError as exc:

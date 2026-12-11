@@ -43,6 +43,8 @@ import {
 import { useWorkspace } from "../Workspace";
 import { Button, Modal, Pill } from "../ui";
 import { label, type ScreenKind } from "../table-utils";
+import { SCREEN_KEYS } from "../../lib/screens";
+import { ScreenPicker } from "./ScreenPicker";
 export function CreateUser({
   close,
   refresh,
@@ -55,13 +57,17 @@ export function CreateUser({
     display_name: "",
     password: "",
     role: "user",
+    email: "",
   });
+  const [screens, setScreens] = useState<string[]>([...SCREEN_KEYS]);
   const [busy, setBusy] = useState(false);
   async function save() {
     setBusy(true);
     try {
-      await api("/users", { method: "POST", body: JSON.stringify(form) });
-      toast.success("User created; password change required at first sign-in.");
+      // every box ticked = no restriction stored (the person follows any screen added later)
+      const all = screens.length === SCREEN_KEYS.length;
+      await api("/users", { method: "POST", body: JSON.stringify({ ...form, screens: form.role === "admin" || all ? null : screens }) });
+      toast.success("User created. They sign in with their email and this one-time password, then choose their own.");
       await refresh();
       close();
     } catch (e) {
@@ -78,28 +84,48 @@ export function CreateUser({
           void save();
         }}
       >
-        {["username", "display_name", "password"].map((k) => (
-          <label key={k}>
-            {label(k)}
-            <input
-              type={k === "password" ? "password" : "text"}
-              autoComplete={k === "password" ? "new-password" : "off"}
-              required
-              value={form[k as keyof typeof form]}
-              onChange={(e) => setForm({ ...form, [k]: e.target.value })}
-            />
-          </label>
-        ))}
+        <label>
+          Email address (this is their username)
+          <input
+            type="email"
+            autoComplete="off"
+            required
+            placeholder="name@citykartstores.com"
+            value={form.username}
+            onChange={(e) => setForm({ ...form, username: e.target.value })}
+          />
+        </label>
+        <label>
+          Full name
+          <input
+            autoComplete="off"
+            required
+            value={form.display_name}
+            onChange={(e) => setForm({ ...form, display_name: e.target.value })}
+          />
+        </label>
+        <label>
+          One-time password (they must change it at first sign-in)
+          <input
+            type="password"
+            autoComplete="new-password"
+            required
+            value={form.password}
+            onChange={(e) => setForm({ ...form, password: e.target.value })}
+          />
+        </label>
         <label>
           Role
           <select
             value={form.role}
             onChange={(e) => setForm({ ...form, role: e.target.value })}
           >
-            <option value="user">Operator</option>
-            <option value="admin">Administrator</option>
+            <option value="user">Operator - can change things</option>
+            <option value="viewer">Viewer - look only, changes nothing</option>
+            <option value="admin">Administrator - everything, including Users</option>
           </select>
         </label>
+        {form.role === "admin" ? null : <ScreenPicker value={screens} onChange={setScreens} />}
         <div className="modal-footer">
           <Button variant="secondary" type="button" onClick={close}>
             Cancel

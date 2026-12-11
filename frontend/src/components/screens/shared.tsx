@@ -1,4 +1,4 @@
-import type { ComponentType, ReactNode } from "react";
+import { useEffect, useRef, type ComponentType, type ReactNode } from "react";
 import { useUiState } from "../../lib/uiState";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from "lucide-react";
 import { display, type Row } from "../../lib/api";
@@ -48,12 +48,15 @@ export function Grid({
   rowKey,
   empty = "Nothing here for this selection.",
   tone,
+  footer,
 }: {
   columns: Col[];
   rows: Row[];
   rowKey: (row: Row, index: number) => string;
   empty?: string;
   tone?: (row: Row) => string | undefined;
+  /** shown inside the scrolling box after the last row (a load-more marker, or a note) */
+  footer?: ReactNode;
 }) {
   return (
     <div className="table-scroll">
@@ -82,6 +85,29 @@ export function Grid({
           <p>{empty}</p>
         </div>
       ) : null}
+      {footer}
+    </div>
+  );
+}
+
+/** Placed after the last loaded row of a long list: when it scrolls into view, `onVisible` asks for the next rows. `token` changes with every load so a marker
+ * still in view after a load asks again. Nothing is asked while `disabled` (all rows loaded, a load in progress, or a failed load). */
+export function LoadMore({ onVisible, disabled, token, children }: { onVisible: () => void; disabled: boolean; token: number; children?: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const cb = useRef(onVisible);
+  cb.current = onVisible;
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || disabled || typeof IntersectionObserver === "undefined") return;
+    const obs = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) cb.current();
+    }, { rootMargin: "300px" });
+    obs.observe(node);
+    return () => obs.disconnect();
+  }, [disabled, token]);
+  return (
+    <div ref={ref} className="load-more muted" aria-live="polite">
+      {children}
     </div>
   );
 }

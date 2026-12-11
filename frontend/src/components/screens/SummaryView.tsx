@@ -1,11 +1,10 @@
 import { FileText } from "lucide-react";
-import { SummaryTables } from "./SummaryTables";
+import { MatchStrip, SummaryTables } from "./SummaryTables";
 import { money, type Summary, type Row, type MatrixColumn } from "../../lib/api";
 import { label } from "../table-utils";
 import { useUnit } from "../../lib/unit";
 import { useDrill, type Level } from "../Drill";
 import { DashCard } from "./DashCard";
-import { ExceptionStrip } from "./ExceptionStrip";
 import { StoreTasksCard } from "./StoreTasksCard";
 import { CashPositionCard } from "./CashPositionCard";
 import { StoreExposureCard } from "./StoreExposureCard";
@@ -42,7 +41,6 @@ export function SummaryView({ data }: { data: Summary }) {
   // CLAUDE.md 6.9b: matched by the SYSTEM, matched by a PERSON and asserted-but-unverified are three different figures, never one blended rate.
   return (
     <>
-      <ExceptionStrip />
       <div className="summary-grid">
         <DashCard
           title="Particulars Reconciliation"
@@ -91,8 +89,9 @@ export function SummaryView({ data }: { data: Summary }) {
       </div>
       <div className="summary-grid summary-grid-cash">
         <CashPositionCard cash={data.cash} />
-        <StoreExposureCard rows={(data as Summary & { stores?: Row[] }).stores ?? []} />
+        <MatchStrip />
       </div>
+      <StoreExposureCard rows={(data as Summary & { stores?: Row[] }).stores ?? []} />
       <SummaryTables data={data} />
     </>
   );

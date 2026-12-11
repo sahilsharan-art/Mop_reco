@@ -1,19 +1,16 @@
-import { Fragment } from "react";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
-import { CalendarDays, CircleCheck, Download, Info, Minus, Plus } from "lucide-react";
+import { CircleCheck, Download, FileText, Landmark, ReceiptText } from "lucide-react";
 import { toast } from "sonner";
-import { apiQuery, download, display, money, params, type Row, type Summary } from "../../lib/api";
-import { summaryByDatePath, summaryTablesPath } from "../../lib/paths";
+import { apiQuery, download, money, params, type Row, type Summary } from "../../lib/api";
+import { summaryTablesPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
-import { useUiState, useUiSet, useResetOnChange } from "../../lib/uiState";
+import { useUiState, useResetOnChange } from "../../lib/uiState";
 import { Button, Skeleton, SkeletonCards } from "../ui";
 import { Collapsible, Grid, Pager } from "./shared";
+import { DashCard } from "./DashCard";
 import { useDrill, type Level } from "../Drill";
-import { TaskSummary } from "./TaskSummary";
 
 const n0 = (v: unknown) => Number(v ?? 0).toLocaleString("en-IN");
-// CLAUDE.md 6.9d: a cash receivable is never shown negative (a credit above its deposit is a Defect B data item, listed on the Float screen)
-const floor0 = (v: unknown) => Math.max(0, Number(v ?? 0));
 
 type Count = { count: number; value: number };
 type Tables = {
@@ -30,21 +27,15 @@ type Tables = {
   exception_txns_n: number;
   merged_txn_rows: number;
 };
-type Controls = { controls: { key: string; what: string; holds: boolean; detail: string }[]; notes: string[]; unresolved_pickups: Row[] };
 
-/** The tables below the cards: the bills / transactions two-sided controls, the Store Task summary, and one dock row of three collapsed sections - the
- * store-wise sale-and-cash sheet by date (each date opening onto its stores), the matched bills and the controls in full. The cash statements are the
+/** The tables below the cards: the matrix controls, and the matched bills in a dock card. The store-wise sale-and-cash sheet by date is on Cash Position (ByDateSheet.tsx) and the controls in full are on Masters (DataNotes.tsx). The cash statements are the
  * Cash Position card (CashPositionCard.tsx). */
 export function SummaryTables({ data }: { data: Summary }) {
   return (
     <>
       <MatrixControls data={data} />
-      <MatchStrip />
-      <TaskSummary />
       <div className="dock">
-        <ByDate />
         <Matched />
-        <DataNotes data={data} />
       </div>
     </>
   );
@@ -57,7 +48,8 @@ function StripLink({ value, text, to }: { value: unknown; text: string; to: Leve
   return <button type="button" className="amount-link" title="Click to see what is behind this" onClick={() => drill.open(to)}>{text}</button>;
 }
 
-function MatchStrip() {
+/** The two-sided bills / settlement-transactions tables. Shown beside the Cash Position card on Summary (SummaryView.tsx). */
+export function MatchStrip() {
   const { filter } = useWorkspace();
   const { data } = useQuery(apiQuery<Tables>(summaryTablesPath(filter)));
   if (!data) return <SkeletonCards count={2} label="Reading the bills and transactions" />;
@@ -78,16 +70,14 @@ function MatchStrip() {
     ["Total", t["total_n"], t["total_v"], { kind: "mdr", mode: "digital" }],
   ];
   return (
-    <section className="section">
-      <div className="section-heading">
-        <div>
-          <h2>POS sale bills and settlement transactions</h2>
-        </div>
-      </div>
-      <div className="strip-grid">
-        <div>
-          <h3 className="muted">POS sale bills</h3>
-          <table className="strip">
+    <DashCard title="POS sale bills and settlement transactions" icon={ReceiptText} tone="teal" className="matchstrip-card">
+      <div className="matchstrip-grid">
+        <div className="cashpos-panel">
+          <h3>
+            <FileText size={14} aria-hidden /> POS sale bills
+          </h3>
+          <div className="strip-scroll">
+          <table className="strip strip-card">
             <thead>
               <tr>
                 <th />
@@ -105,6 +95,7 @@ function MatchStrip() {
               ))}
             </tbody>
           </table>
+          </div>
           {!data.bills_ok ? (
             <div className="alert alert-danger" role="alert">
               <b>MISMATCH</b> (bills): open + auto closed + manual closed differs from the total by {n0(data.bills_difference)}.
@@ -116,9 +107,12 @@ function MatchStrip() {
             </div>
           ) : null}
         </div>
-        <div>
-          <h3 className="muted">Settlement transactions</h3>
-          <table className="strip">
+        <div className="cashpos-panel">
+          <h3>
+            <Landmark size={14} aria-hidden /> Settlement transactions
+          </h3>
+          <div className="strip-scroll">
+          <table className="strip strip-card">
             <thead>
               <tr>
                 <th />
@@ -136,6 +130,7 @@ function MatchStrip() {
               ))}
             </tbody>
           </table>
+          </div>
           {!data.txns_ok ? (
             <div className="alert alert-danger" role="alert">
               <b>MISMATCH</b> (transactions): auto + manual + refunded + unmapped differs from the total by {n0(data.txns_difference)}.
@@ -146,152 +141,9 @@ function MatchStrip() {
               <b>MISMATCH</b>: {n0(t["unmapped_n"])} unmapped transactions but {n0(data.exception_txns_n)} exception transactions + {n0(data.merged_txn_rows)} merged.
             </div>
           ) : null}
-          {t["not_sale_n"] ? <p className="muted">{n0(t["not_sale_n"])} refund / chargeback / failed row(s) are not sales and are outside this count.</p> : null}
         </div>
       </div>
-    </section>
-  );
-}
-
-/* ---------------------------------------------------------------- the store-wise sheet, by business date */
-const SHEET_COLUMNS: [string, string][] = [
-  ["total_sale", "Total sale"],
-  ["digital_sale", "Digital sale"],
-  ["digital_received", "Digital received"],
-  ["digital_receivable", "Digital receivable"],
-  ["opening_balance", "Opening balance"],
-  ["cash_sale", "Cash sale"],
-  ["cash_deposit", "Cash deposit"],
-  ["cash_received", "Cash received"],
-  ["cash_receivable", "Cash receivable"],
-  ["cash_expense_income", "Cash expense/income"],
-  ["closing_balance", "Closing balance"],
-];
-const cell = (key: string, v: unknown) => money(key === "cash_receivable" ? floor0(v) : v);
-// a date-expansion fires one request per date, so "expand all" is bounded
-const EXPAND_ALL_LIMIT = 31;
-
-function ByDate() {
-  const { filter } = useWorkspace();
-  // which sections and dates are open is remembered across visits and a refresh; a remembered date that is not in the current data renders nothing
-  const [open] = useUiState<boolean>("summary.section.byDate", false);
-  const [openDates, dateSet] = useUiSet("summary.openDates");
-  const { data } = useQuery({ ...apiQuery<{ rows: Row[]; date_check: Row[] }>(summaryByDatePath(filter), open), placeholderData: keepPreviousData });
-  const dates = (data?.rows ?? []).filter((r) => r["date"] !== "TOTAL").map((r) => String(r["date"]));
-  const toggle = (d: string) => dateSet.toggle(d);
-  return (
-    <Collapsible card icon={CalendarDays} title="Store-wise sale and cash — by business date" meta={data ? `${n0(dates.length)} business dates` : "Opens onto every store, day by day"} stateKey="summary.section.byDate">
-      {!data ? (
-        <Skeleton rows={8} height={18} label="Reading the business dates" />
-      ) : (
-        <>
-          <div className="toolbar-actions">
-            <Button
-              variant="secondary"
-              onClick={() => (dates.length > EXPAND_ALL_LIMIT ? toast.info(`Expand all is limited to ${EXPAND_ALL_LIMIT} dates; narrow the period or open the dates you need.`) : (dateSet.clear(), dateSet.add(dates)))}
-            >
-              Expand all
-            </Button>
-            <Button variant="secondary" onClick={() => dateSet.clear()}>
-              Collapse all
-            </Button>
-          </div>
-          {data.date_check.length ? (
-            <div className="alert alert-danger" role="alert">
-              <b>MISMATCH</b> — {n0(data.date_check.length)} date row(s) differ from the sum of their own stores; first: {String(data.date_check[0]["date"])} · {String(data.date_check[0]["column"])} (difference {money(data.date_check[0]["difference"])}).
-            </div>
-          ) : null}
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th />
-                  <th>Date</th>
-                  <th>Store</th>
-                  {SHEET_COLUMNS.map(([k, l]) => (
-                    <th key={k}>{l}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {data.rows.map((r) => {
-                  const d = String(r["date"]);
-                  const total = d === "TOTAL";
-                  const isOpen = openDates.has(d);
-                  return (
-                    <Fragment key={d}>
-                      <tr className={total ? "strip-total" : ""}>
-                        <td>
-                          {total ? null : (
-                            <Button variant="icon" aria-label={`${isOpen ? "Collapse" : "Expand"} ${display(d)}`} aria-expanded={isOpen} onClick={() => toggle(d)}>
-                              {isOpen ? <Minus size={14} /> : <Plus size={14} />}
-                            </Button>
-                          )}
-                        </td>
-                        <td className="sticky-cell">{total ? "TOTAL" : display(d)}</td>
-                        <td>{String(r["store"])}</td>
-                        {SHEET_COLUMNS.map(([k]) => (
-                          <td key={k} className="numeric">
-                            <DateCell k={k} v={r[k]} date={total ? "" : d} />
-                          </td>
-                        ))}
-                      </tr>
-                      {isOpen ? <DayRows day={d} /> : null}
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </>
-      )}
-    </Collapsible>
-  );
-}
-
-const SALE_FOCUS: Record<string, "total" | "digital" | "cash"> = { total_sale: "total", digital_sale: "digital", cash_sale: "cash" };
-
-/** A date's consolidated row: the sale columns open the stores of that date; the other columns have no list behind them at date level. */
-function DateCell({ k, v, date }: { k: string; v: unknown; date: string }) {
-  const drill = useDrill();
-  const focus = SALE_FOCUS[k];
-  if (!date || !focus || !Number(v)) return <>{cell(k, v)}</>;
-  return <button type="button" className="amount-link" onClick={() => drill.open({ kind: "sale-stores", date, focus })}>{cell(k, v)}</button>;
-}
-
-/** A store-day cell opens that store-day's ledger: its components, and from each component the bills, vouchers and slips behind it. */
-function StoreCell({ k, v, store, date }: { k: string; v: unknown; store: string; date: string }) {
-  const drill = useDrill();
-  if (!Number(v)) return <>{cell(k, v)}</>;
-  return <button type="button" className="amount-link" onClick={() => drill.open({ kind: "panel", panel: "store-day", query: { store, business_date: date }, crumb: `${store} · ${date}` })}>{cell(k, v)}</button>;
-}
-
-function DayRows({ day }: { day: string }) {
-  const { filter } = useWorkspace();
-  const { data, isPending } = useQuery(apiQuery<{ rows: Row[] }>(`/summary/by-date/${day}?${params(filter)}`));
-  if (isPending || !data)
-    return (
-      <tr>
-        <td colSpan={3 + SHEET_COLUMNS.length} className="muted">
-          Reading {display(day)}…
-        </td>
-      </tr>
-    );
-  return (
-    <>
-      {data.rows.map((r) => (
-        <tr key={String(r["store"])} className="day-store-row">
-          <td />
-          <td />
-          <td className="store-indent">{String(r["store"])}</td>
-          {SHEET_COLUMNS.map(([k]) => (
-            <td key={k} className="numeric">
-              <StoreCell k={k} v={r[k]} store={String(r["store"])} date={day} />
-            </td>
-          ))}
-        </tr>
-      ))}
-    </>
+    </DashCard>
   );
 }
 
@@ -339,7 +191,7 @@ function Matched() {
   );
 }
 
-/* ---------------------------------------------------------------- the controls, in full, and the run's data notes */
+/* ---------------------------------------------------------------- the matrix controls (loud when one fails) */
 /** A failed Particulars-matrix control is loud and never inside a collapsed card. */
 function MatrixControls({ data }: { data: Summary }) {
   const matrixControls = (Array.isArray(data.matrix["controls"]) ? data.matrix["controls"] : []) as unknown[][];
@@ -351,55 +203,6 @@ function MatrixControls({ data }: { data: Summary }) {
           <b>Particulars-matrix control does not hold:</b> {String(x[0])} — {String(x[2])}
         </div>
       ))}
-    </>
-  );
-}
-
-function DataNotes({ data }: { data: Summary }) {
-  const { filter } = useWorkspace();
-  const [open] = useUiState<boolean>("summary.section.dataNotes", false);
-  const { data: c } = useQuery(apiQuery<Controls>(`/summary/controls?${params(filter)}`, open));
-  const provisional = Number(data.matrix["provisional_upi_bills"] ?? 0);
-  const failing = c?.controls.filter((x) => !x.holds).length ?? 0;
-  return (
-    <>
-      <Collapsible card icon={Info} title={failing ? `Data notes — ${failing} control${failing === 1 ? "" : "s"} failing` : "Data notes"} meta="The controls in full, and what the run noted about its own data" stateKey="summary.section.dataNotes">
-        {!c ? (
-          <Skeleton rows={4} height={18} label="Reading the controls" />
-        ) : (
-          <>
-            <Grid
-              columns={[
-                { key: "key", title: "" },
-                { key: "what", title: "Control" },
-                { key: "holds", title: "Result", cell: (r) => (r["holds"] ? "HOLDS" : <b className="stmt-bad">FAILS</b>) },
-                { key: "detail", title: "Detail" },
-              ]}
-              rows={c.controls}
-              rowKey={(r) => String(r["key"])}
-              tone={(r) => (r["holds"] ? undefined : "danger")}
-              empty="This run has no stored controls; re-run to produce them."
-            />
-            {c.notes.map((n, i) => (
-              <p key={i} className="muted">
-                {n}
-              </p>
-            ))}
-            {provisional > 0 ? (
-              <p className="muted">
-                <b>Provisional UPI.</b> {money(data.matrix["provisional_upi_amount"])} of UPI sale ({n0(provisional)} open bills) is provisional: those bills have no matched transaction
-                yet and reclassify on match. It is already counted inside UPI, Total digital and Total sale.
-              </p>
-            ) : null}
-            {c.unresolved_pickups.length ? (
-              <>
-                <h3 className="muted">Pickup codes that do not resolve to a store</h3>
-                <Grid columns={[{ key: "PICKUPPOINTCODE", title: "Pickup code" }, { key: "TYPE", title: "Type" }, { key: "rows" }, { key: "value" }]} rows={c.unresolved_pickups} rowKey={(r, i) => `${r["PICKUPPOINTCODE"]}-${i}`} />
-              </>
-            ) : null}
-          </>
-        )}
-      </Collapsible>
     </>
   );
 }

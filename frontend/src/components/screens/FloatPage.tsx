@@ -1,14 +1,14 @@
 import { useDeferredValue, useState } from "react";
-import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { AlertTriangle, Download, UploadCloud, Pencil } from "lucide-react";
 import { toast } from "sonner";
-import { api, apiQuery, download, display, money, params, type Row } from "../../lib/api";
-import { FLOAT_DEFAULT_VIEW, floatPath } from "../../lib/paths";
+import { api, apiQuery, download, display, fullRupees, params, type Row } from "../../lib/api";
+import { FLOAT_DEFAULT_VIEW, PAGE_SIZE, floatPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { useUiState, useResetOnChange, pickAllowed } from "../../lib/uiState";
 import { useDrill } from "../Drill";
-import { Button, Modal, Pill, Skeleton } from "../ui";
-import { Collapsible, Grid, Pager, type Col } from "./shared";
+import { Button, Modal, Skeleton } from "../ui";
+import { Collapsible, Grid, LoadMore, type Col } from "./shared";
 
 type Tiles = {
   as_of?: string;
@@ -31,6 +31,10 @@ const VIEWS: [string, string][] = [
   ["weekend", "Weekend-explained only"],
   ["all", "All"],
 ];
+// the Float register is store-day sized, so every amount here is the exact rupee figure (Rs 3,00,000.00), whatever the header Rs / Cr switch says
+const money = (v: unknown) => (typeof v === "number" ? fullRupees(v) : "—");
+// the register opens with one page and keeps loading the next rows (this many at a time) as the person scrolls to the end, until every row of the view is on screen
+const MORE_ROWS = 200;
 const n0 = (v: unknown) => Number(v ?? 0).toLocaleString("en-IN");
 const when = (v: unknown) => (typeof v === "string" && v ? display(v) : "—");
 
@@ -42,22 +46,27 @@ export function FloatPage() {
   // what the person chose is remembered across visits and a refresh; a stored view that is no longer offered falls back to the default
   const [storedView, setView] = useUiState<string>("float.view", FLOAT_DEFAULT_VIEW);
   const view = pickAllowed(storedView, VIEWS.map(([key]) => key), FLOAT_DEFAULT_VIEW);
-  const [offset, setOffset] = useUiState<number>("float.offset", 0);
+  const [chunks, setChunks] = useUiState<number>("float.chunks", 0); // how many further batches of rows have been loaded (kept across visits)
   const [picked, setPicked] = useState<Row | null>(null);
   const [upload, setUpload] = useState(false);
   const [negOpen, setNegOpen] = useUiState<boolean>("float.negOpen", false);
   const [dqOpen, setDqOpen] = useUiState<boolean>("float.dqOpen", false);
   const filterKey = JSON.stringify(filter);
   // only a CHANGE of the filter or the view returns to page 1: a restored page stays, one changed while the screen was away still resets
-  useResetOnChange(`${filterKey}|${view}`, () => setOffset(0), "float.seenFilter");
-  const path = floatPath(filter, { view, offset });
+  useResetOnChange(`${filterKey}|${view}`, () => setChunks(0), "float.seenFilter");
+  const path = floatPath(filter, { view });
   const deferred = useDeferredValue(path);
   const { data, isPending, error } = useQuery({ ...apiQuery<FloatResp>(deferred), placeholderData: keepPreviousData });
+  const more = useQueries({ queries: Array.from({ length: chunks }, (_, i) => apiQuery<FloatResp>(floatPath(filter, { view, offset: PAGE_SIZE + MORE_ROWS * i, limit: MORE_ROWS }))) });
   const quality = useQuery(apiQuery<Quality>(`/float/data-quality?${params(filter)}`, negOpen || dqOpen));
   const refresh = () => qc.invalidateQueries({ queryKey: ["screen"] });
   if (error) throw error;
   if (isPending || !data) return <div className="empty-state"><p>Building the float register…</p></div>;
   const t = data.tiles ?? {};
+  const rows = [...data.rows, ...more.flatMap((m) => m.data?.rows ?? [])];
+  const loading = more.some((m) => m.isPending);
+  const failed = more.some((m) => m.isError);
+  const allLoaded = rows.length >= data.total;
   const q = data.quality;
   const asOf = t.as_of ? display(t.as_of) : "";
   const drill = useDrill();
@@ -76,17 +85,20 @@ export function FloatPage() {
     {
       key: "float_amount",
       title: "Float",
-      cell: (r) => (
-        <>
-          {r["negative_float"] ? "⚠ " : ""}
-          {day(r, "float_amount")}
-        </>
-      ),
+      cell: (r) =>
+        r["float_applies"] === false ? (
+          // no cash deposit that day (the CMS was not done): nothing was banked, so there is no float to calculate
+          <span className="muted" title="No cash deposit this day, so no float is calculated (opening + the day's sale = closing)">—</span>
+        ) : (
+          <>
+            {r["negative_float"] ? "⚠ " : ""}
+            {day(r, "float_amount")}
+          </>
+        ),
     },
-    { key: "float_threshold", title: "Float threshold" },
-    { key: "high_float", title: "High float?", cell: (r) => (r["high_float"] ? <Pill tone="danger">Yes</Pill> : "") },
+    { key: "float_threshold", title: "Float threshold", cell: (r) => money(r["float_threshold"]) },
+    { key: "high_float", title: "High float?", cell: (r) => (r["high_float"] ? <span className="float-yes">Yes</span> : "") },
     { key: "days_held_high", title: "Days held high", numeric: true },
-    { key: "cash_received", title: "Cash received", cell: (r) => day(r, "cash_received") },
     { key: "closing_balance", title: "Closing balance", cell: (r) => day(r, "closing_balance") },
     {
       key: "remark",
@@ -161,9 +173,9 @@ export function FloatPage() {
               columns={[
                 { key: "store" },
                 { key: "business_date", title: "Business date" },
-                { key: "opening_balance", title: "Opening" },
-                { key: "cash_deposit", title: "Deposit" },
-                { key: "float_amount", title: "Float" },
+                { key: "opening_balance", title: "Opening", cell: (r) => money(r["opening_balance"]) },
+                { key: "cash_deposit", title: "Deposit", cell: (r) => money(r["cash_deposit"]) },
+                { key: "float_amount", title: "Float", cell: (r) => money(r["float_amount"]) },
               ]}
               rows={quality.data.negative}
               rowKey={(r, i) => `${r["store"]}-${r["business_date"]}-${i}`}
@@ -207,10 +219,20 @@ export function FloatPage() {
             </option>
           ))}
         </select>
-        <span className="toolbar-count">{n0(data.total)} row(s) in this view</span>
+        <span className="toolbar-count">{allLoaded ? `${n0(data.total)} row(s) in this view` : `${n0(rows.length)} of ${n0(data.total)} row(s) in this view - more load as you scroll`}</span>
       </div>
-      <Grid columns={columns} rows={data.rows} rowKey={(r, i) => `${r["store"]}-${r["business_date"]}-${i}`} tone={(r) => (r["negative_float"] ? "danger" : r["high_float"] ? "warning" : undefined)} empty="No store-day in this view." />
-      <Pager offset={offset} total={data.total} setOffset={setOffset} />
+      <Grid
+        columns={columns}
+        rows={rows}
+        rowKey={(r, i) => `${r["store"]}-${r["business_date"]}-${i}`}
+        tone={(r) => (r["negative_float"] ? "danger" : r["high_float"] ? "warning" : undefined)}
+        empty="No store-day in this view."
+        footer={
+          <LoadMore onVisible={() => setChunks(chunks + 1)} disabled={allLoaded || loading || failed} token={rows.length}>
+            {failed ? "The next rows could not be loaded - change the view or refresh." : allLoaded ? `All ${n0(data.total)} rows are shown.` : "Loading more rows…"}
+          </LoadMore>
+        }
+      />
       {picked ? <RemarkModal row={picked} close={() => setPicked(null)} done={refresh} /> : null}
       {upload ? <UploadModal close={() => setUpload(false)} done={refresh} /> : null}
     </div>
@@ -237,7 +259,10 @@ function RemarkModal({ row, close, done }: { row: Row; close: () => void; done: 
   return (
     <Modal title={`${row["store"]} · ${display(row["business_date"])} (${row["day_name"]})`} onClose={close}>
       <p>
-        Float {money(row["float_amount"])} against a threshold of {money(row["float_threshold"])}; closing balance {money(row["closing_balance"])}.
+        {row["float_applies"] === false
+          ? "No cash deposit this day, so no float is calculated."
+          : `Float ${money(row["float_amount"])} against a threshold of ${money(row["float_threshold"])}.`}{" "}
+        Closing balance {money(row["closing_balance"])}.
       </p>
       {row["is_auto"] ? (
         <p className="muted">

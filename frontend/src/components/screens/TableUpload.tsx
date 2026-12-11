@@ -22,7 +22,7 @@ type Result = {
 
 const n0 = (v: number) => v.toLocaleString("en-IN");
 
-/** Upload the table's own export, filled in. Checked first (nothing is written); applied only on confirmation, all or nothing. */
+/** Upload the table's own export, filled in. Checked first (nothing is written); applied only on confirmation. A bills file applies the rows that pass and leaves the rest open; a transactions file is all or nothing. */
 export function TableUpload({ kind, close, done }: { kind: "bills" | "transactions"; close: () => void; done: () => Promise<unknown> }) {
   const { filter, bootstrap } = useWorkspace();
   const runId = Number(filter.run_id || bootstrap.run_id || 0);
@@ -64,9 +64,11 @@ export function TableUpload({ kind, close, done }: { kind: "bills" | "transactio
     <Modal title={kind === "bills" ? "Upload the filled bills table" : "Upload the filled transactions table"} onClose={close}>
       <p className="muted">
         {kind === "bills"
-          ? "Download the Exception bills table, type the transaction id in Txn 1 (or a remark), and upload that same file. "
+          ? "Download the Exception bills table, type the transaction id in Txn 1 (a bill paid by two payments: the second id in Txn 2) or a remark, and upload that same file. "
           : "Download the Exception transactions table, type the bill number in matched_bill, or the customer name, Zoho number and refund date for a refund (not both), and upload that same file. "}
-        Every row is checked exactly as a typed match is. Nothing is written until you confirm, and one rejected row applies nothing.
+        Every row is checked exactly as a typed match is. Nothing is written until you confirm. {kind === "bills"
+          ? "Rows that pass are applied; a row that fails stays open and is listed with its reason."
+          : "One rejected row applies nothing."}
       </p>
       <div className="upload-pick">
         <input
@@ -121,6 +123,7 @@ export function TableUpload({ kind, close, done }: { kind: "bills" | "transactio
             <label className="check-label">
               <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
               Apply these {n0(result.accepted)} rows. The file is checked again as it is applied.
+              {result.rejected ? ` ${n0(result.rejected)} rejected row${result.rejected === 1 ? "" : "s"} will stay open.` : ""}
             </label>
           ) : result.rejected ? (
             <p className="alert alert-danger">Nothing can be applied while any row is rejected. Correct the file and check it again.</p>

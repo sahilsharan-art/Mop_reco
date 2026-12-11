@@ -235,6 +235,13 @@ def _labels(sources) -> str:
     return _join([SOURCE_LABEL[s] for s in sources])
 
 
+def month_notices_enabled(raw) -> bool:
+    """Whether a page states the readiness of each month AFTER the run (\"December is incomplete ...\"). Off by default (operator, 2026-12-07): the
+    daily ERP fetch brings the new month's POS and petty cash in every morning, so the banner would show every day until Paytm / Axis / CMS arrive.
+    The Run page's own check of the range about to be run (`range_problems`) and the notice for a period outside the run are NOT affected."""
+    return bool(((raw or {}).get("coverage_notices") or {}).get("month_readiness", False))
+
+
 def month_message(st: MonthStatus):
     """(level, text) for one month: "success" when ready to run, "warning" when incomplete."""
     name = calendar.month_name[st.month.month]

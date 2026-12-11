@@ -43,6 +43,9 @@ import {
 import { useWorkspace } from "../Workspace";
 import { Button, Modal, Pill } from "../ui";
 import { label, type ScreenKind } from "../table-utils";
+import { CodeField } from "./CodeField";
+import { ScreenPicker } from "./ScreenPicker";
+import { SCREEN_KEYS } from "../../lib/screens";
 export function RecordModal({
   kind,
   row,
@@ -57,6 +60,10 @@ export function RecordModal({
   const [text, setText] = useState("");
   const [action, setAction] = useState(kind === "users" ? "unlock" : "remark");
   const [role, setRole] = useState("user");
+  const [screens, setScreens] = useState<string[]>(Array.isArray(row["screens"]) ? (row["screens"] as string[]).filter((x) => SCREEN_KEYS.includes(x)) : [...SCREEN_KEYS]);
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const needsCode = kind === "users" && !!row["needs_code"];
   const [busy, setBusy] = useState(false);
   const [history, setHistory] = useState<Row[] | null>(null);
   async function save() {
@@ -87,7 +94,7 @@ export function RecordModal({
       else if (kind === "users")
         await api(`/users/${row["id"]}`, {
           method: "POST",
-          body: JSON.stringify({ action, role, password: text }),
+          body: JSON.stringify({ action, role, password: text, email, code, screens: screens.length === SCREEN_KEYS.length ? null : screens }),
         });
       toast.success("Saved.");
       await refresh();
@@ -119,7 +126,7 @@ export function RecordModal({
           <select value={action} onChange={(e) => setAction(e.target.value)}>
             {(kind === "tasks"
               ? ["remark", "reply", "review", "close"]
-              : ["unlock", "activate", "deactivate", "role", "reset_password"]
+              : ["unlock", "activate", "deactivate", "role", "set_screens", "reset_password", "set_email"]
             ).map((x) => (
               <option key={x} value={x}>
                 {label(x)}
@@ -132,11 +139,13 @@ export function RecordModal({
         <label>
           Role
           <select value={role} onChange={(e) => setRole(e.target.value)}>
-            <option value="user">Operator</option>
-            <option value="admin">Administrator</option>
+            <option value="user">Operator - can change things</option>
+            <option value="viewer">Viewer - look only, changes nothing</option>
+            <option value="admin">Administrator - everything, including Users</option>
           </select>
         </label>
       ) : null}
+      {kind === "users" && action === "set_screens" ? <ScreenPicker value={screens} onChange={setScreens} /> : null}
       {kind !== "users" && action !== "review" ? (
         <label>
           {action === "close" ? "Reason for closing" : "Remark / reply"}
@@ -156,6 +165,25 @@ export function RecordModal({
             onChange={(e) => setText(e.target.value)}
           />
         </label>
+      ) : null}
+      {kind === "users" && action === "set_email" ? (
+        <label>
+          Email address
+          <input
+            type="email"
+            autoComplete="off"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+        </label>
+      ) : null}
+      {needsCode && (action === "reset_password" || action === "set_email") ? (
+        <CodeField
+          sendPath={`/users/${row["id"]}/code`}
+          masked={String(row["email_masked"] ?? "the account's email")}
+          code={code}
+          setCode={setCode}
+        />
       ) : null}
       {kind === "tasks" ? (
         <Button
@@ -193,7 +221,9 @@ export function RecordModal({
           busy={busy}
           disabled={
             (kind !== "users" && action !== "review" && !text.trim()) ||
-            (kind === "users" && action === "reset_password" && !text)
+            (kind === "users" && action === "reset_password" && !text) ||
+            (kind === "users" && action === "set_email" && !email.trim()) ||
+            (needsCode && (action === "reset_password" || action === "set_email") && !code)
           }
           onClick={save}
         >

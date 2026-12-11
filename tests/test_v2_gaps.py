@@ -266,18 +266,19 @@ def test_a_filled_table_is_checked_first_and_writes_nothing_until_confirmed(setu
     assert recorded == []                                                 # a check never writes
 
 
-def test_one_rejected_row_applies_nothing_and_confirming_is_refused(setup, monkeypatch):
+def test_a_bills_file_applies_the_rows_that_pass_and_leaves_the_rejected_one_open(setup, monkeypatch):
     c, f = setup
     _seed_real(f)
     h = login(c)
     recorded = _stub_engine(monkeypatch, valid=False)
     body = _fill(c.get('/api/mop/exceptions/bills/export').content, {'BILL-2': {'remark': 'fine'}})
     check = _post_upload(c, h, body).json()
-    assert check['rejected'] == 1 and check['accepted'] == 1 and check['can_apply'] is False
+    assert check['rejected'] == 1 and check['accepted'] == 1 and check['can_apply'] is True
     assert any('amount differs' in str(row['why']) for row in check['rows'])
-    refused = _post_upload(c, h, body, confirm=True, expect=check['accepted'])
-    assert refused.status_code == 422 and 'nothing is applied' in refused.json()['detail']
-    assert recorded == []                                                 # the acceptable remark row was not applied either
+    done = _post_upload(c, h, body, confirm=True, expect=check['accepted'])
+    assert done.status_code == 200, done.text
+    assert done.json()['counts']['remarks'] == 1 and done.json()['counts']['matched'] == 0
+    assert recorded == []                                                 # the rejected match was not recorded; the acceptable remark row was
 
 
 def test_a_clean_file_applies_in_one_step_and_a_changed_check_is_refused(setup, monkeypatch):
@@ -391,8 +392,8 @@ def test_the_store_wise_task_summary_has_one_row_per_store_with_three_groups_and
     body = c.get('/api/mop/summary/task-stores').json()
     assert [g['label'] for g in body['groups']] == ['Edc other tranx', 'High float', 'Cms not deposit']
     rows = {r['store']: r for r in body['rows']}
-    assert rows['DEMO-A'] == {'store': 'DEMO-A', 'cells': [[2, 750.0], [1, 10000.0], [1, 4000.0]]}
-    assert rows['DEMO-B'] == {'store': 'DEMO-B', 'cells': [[1, 700.0], [0, 0.0], [0, 0.0]]}
+    assert {k: v for k, v in rows['DEMO-A'].items() if k != 'aging'} == {'store': 'DEMO-A', 'cells': [[2, 750.0], [1, 10000.0], [1, 4000.0]]}
+    assert {k: v for k, v in rows['DEMO-B'].items() if k != 'aging'} == {'store': 'DEMO-B', 'cells': [[1, 700.0], [0, 0.0], [0, 0.0]]}
     assert body['total'] == [[3, 1450.0], [1, 10000.0], [1, 4000.0]]
     assert [r['store'] for r in body['rows']] == ['DEMO-A', 'DEMO-B']          # store order
     assert [r['store'] for r in c.get('/api/mop/summary/task-stores?store=DEMO-B').json()['rows']] == ['DEMO-B']
@@ -529,3 +530,76 @@ def test_exception_strip_with_no_data_is_zeros_not_an_error(setup, tmp_path, mon
     assert r.json() == {'cash_short_excess': {'stores': 0, 'net_shortage': 0.0, 'threshold': 5000.0},
                         'bills_pending': {'stores': 0, 'lines': 0, 'amount': 0.0},
                         'others': {'stores': 0, 'tasks': 0, 'label': 'CMS not done'}, 'open_exceptions': 0}
+
+
+def test_aging_buckets_put_an_age_in_exactly_one_bucket_and_never_drop_one():
+    from mop_reco import store_task_aging as t
+    assert [t.bucket_index(a) for a in (0, 7, 8, 30, 31, 400)] == [0, 0, 1, 1, 2, 2]
+    assert t.bucket_index(-3) == 0                                   # a future-dated task is kept, in the first bucket
+
+
+def test_the_task_summary_carries_aging_from_the_business_date_and_it_adds_up(setup):
+    from datetime import date as _d
+    c, f = setup                                                     # the fixture's live task and these are all dated 2026-01-01
+    _task(f, 10, 'open_bill', 'DEMO-A', 500.0)
+    _task(f, 12, 'open_bill', 'DEMO-B', 700.0)
+    _task(f, 13, 'open_bill', 'DEMO-B', 9999.0, status='closed')     # closed: no age shown
+    login(c)
+    body = c.get('/api/mop/summary/task-stores').json()
+    age = (_d.today() - _d(2026, 1, 1)).days
+    assert body['aging_buckets'] == ['0-7 days', '8-30 days', '31+ days']
+    rows = {r['store']: r for r in body['rows']}
+    assert rows['DEMO-A']['aging'] == {'oldest': age, 'buckets': [0, 0, 2]}
+    assert rows['DEMO-B']['aging'] == {'oldest': age, 'buckets': [0, 0, 1]}
+    # every live ticket is in exactly one bucket: bucket totals equal ticket totals
+    assert sum(body['aging_total']['buckets']) == sum(n for n, _v in body['total']) == 3
+    assert body['aging_total']['oldest'] == age
+
+
+def _static(controls_hold=True):
+    return {'controls': [('a', 'C = D + E', controls_hold, 'ok')], 'notes': [], 'excluded': pd.DataFrame(), 'contribution': pd.DataFrame(),
+            'other_types': pd.DataFrame(columns=['type', 'rows', 'value', 'feeds_J']), 'cms_type_totals': pd.DataFrame(), 'unresolved_pickups': pd.DataFrame()}
+
+
+def test_the_by_date_table_exports_as_the_audited_five_tab_workbook_from_the_rows_on_screen(setup, monkeypatch):
+    from mop_reco import store_sheet_source as src
+    c, f = setup
+    _high_float_store(f)
+    monkeypatch.setattr(src, 'load_static', lambda run: _static())
+    login(c)
+    r = c.get('/api/mop/summary/by-date/export')                       # must not be read as a date by /summary/by-date/{day}
+    assert r.status_code == 200 and 'store-wise-by-date_' in r.headers['content-disposition']
+    book = pd.read_excel(io.BytesIO(r.content), sheet_name=None, header=None, dtype=str)
+    assert len(book) == 5
+    text = ' '.join(str(v) for sheet in book.values() for v in sheet.values.ravel())
+    assert 'DEMO-A' in text and 'DEMO-B' in text and 'HOLDS' in text
+
+
+def test_the_by_date_export_says_so_when_the_run_has_no_stored_controls_and_needs_sign_in(setup, monkeypatch):
+    from mop_reco import store_sheet_source as src
+    c, f = setup
+    assert c.get('/api/mop/summary/by-date/export').status_code == 401
+    login(c)
+    monkeypatch.setattr(src, 'load_static', lambda run: None)
+    r = c.get('/api/mop/summary/by-date/export')
+    assert r.status_code == 409 and 're-run' in r.json()['detail']
+
+
+def test_every_store_day_of_the_period_comes_in_one_answer_for_expand_all(setup):
+    c, f = setup
+    _high_float_store(f)
+    login(c)
+    r = c.get('/api/mop/summary/by-date/stores')                       # not read as a date by /summary/by-date/{day}
+    assert r.status_code == 200
+    body = r.json()
+    assert body['columns'][0] == 'total_sale' and body['columns'][-1] == 'closing_balance' and len(body['columns']) == 11
+    assert [(row[0], row[1]) for row in body['rows']] == [('2026-01-01', 'DEMO-A'), ('2026-01-01', 'DEMO-B')]
+    assert all(len(row) == 13 for row in body['rows'])
+    day = {row['store']: row for row in c.get('/api/mop/summary/by-date/2026-01-01').json()['rows']}
+    for row in body['rows']:                                            # the same figures the one-date answer gives
+        assert [float(v) for v in row[2:]] == [float(day[row[1]][k]) for k in body['columns']]
+
+
+def test_the_all_stores_answer_needs_sign_in(setup):
+    c, f = setup
+    assert c.get('/api/mop/summary/by-date/stores').status_code == 401

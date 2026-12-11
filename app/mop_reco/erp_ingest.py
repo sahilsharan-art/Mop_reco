@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -49,6 +50,12 @@ def _as_date(value) -> date:
 
 def reread_days(config: Config) -> int:
     return int(((config.raw or {}).get("erp") or {}).get("reread_days", DEFAULT_REREAD_DAYS))
+
+
+def reuse_pull_hours(config: Config) -> float:
+    """A day inside the re-read window that was pulled from the ERP within this many hours is NOT pulled again (0 = always pull it again, the original rule).
+    It lets a run use what the 07:00 fetch already read the same morning (CLAUDE.md 6.55); the fetch itself passes 0 so it always reads."""
+    return float(((config.raw or {}).get("erp") or {}).get("reuse_pull_hours", 0) or 0)
 
 
 def _manifest_path(part_dir: Path) -> Path:
@@ -82,13 +89,18 @@ def _protect_file_baseline(part_dir: Path, source: str):
         logger.info(f"erp ingest[{source}]: copied the file-derived partitions to {baseline} before the first ERP pull")
 
 
-def days_to_pull(days: list, manifest: dict, today: date, rereads: int, part_dir: Path) -> list:
+def days_to_pull(days: list, manifest: dict, today: date, rereads: int, part_dir: Path, reuse_hours: float = 0, now: datetime = None) -> list:
     """Which dates must be read from the ERP now: inside the platform's re-read window, never pulled by this reader, or whose cached
     partition has gone missing. Everything else comes from the cache."""
     cutoff = today - timedelta(days=rereads)
+    now = now or datetime.now()
     out = []
     for d in days:
         entry = manifest["days"].get(d.isoformat())
+        reusable = (entry is not None and d >= cutoff and reuse_hours > 0 and _pulled_within(entry, now, reuse_hours)
+                    and (int(entry.get("rows", 0)) == 0 or (part_dir / f"{d.isoformat()}.parquet").is_file()))
+        if reusable:
+            continue                  # read from the ERP recently enough (the morning fetch): the partition on disk stands
         if d >= cutoff or entry is None:
             out.append(d)
         elif int(entry.get("rows", 0)) > 0 and not (part_dir / f"{d.isoformat()}.parquet").is_file():
@@ -96,7 +108,20 @@ def days_to_pull(days: list, manifest: dict, today: date, rereads: int, part_dir
     return out
 
 
-def ingest_pos_from_erp(config: Config, session, date_from, date_to, on_progress=None, today: date = None) -> tuple:
+def _pulled_within(entry: dict, now: datetime, hours: float) -> bool:
+    try:
+        return now - datetime.fromisoformat(str(entry.get("pulled_at"))) <= timedelta(hours=hours)
+    except ValueError:
+        return False
+
+
+def ingest_pos_from_erp(config: Config, session, date_from, date_to, on_progress=None, today: date = None,
+                        statement_timeout_s: int = None, retries: int = 0, retry_wait_s: int = 60, skip_failed: bool = False,
+                        reuse_hours: float = None) -> tuple:
+    """`retries`, `retry_wait_s`, `skip_failed` and `statement_timeout_s` exist for the unattended morning fetch (scripts/erp_daily_fetch.py): a day whose
+    read fails (a timeout on the shared ERP server) is read again on a fresh connection; a day that still fails is SKIPPED and named in
+    `report.breakdown['erp_failed_days']` - its earlier partition and manifest entry are left untouched, so the next fetch reads it again. A reconciliation run
+    leaves all four at their defaults: any failed day stops the run (a run must never go on with a day silently missing)."""
     if date_from is None or date_to is None:
         raise IngestError("Reading POS from the ERP needs the run's date range (from and to): the ERP is read one date at a time, "
                           "never as an open-ended pull.")
@@ -109,17 +134,39 @@ def ingest_pos_from_erp(config: Config, session, date_from, date_to, on_progress
     part_dir.mkdir(parents=True, exist_ok=True)
     _protect_file_baseline(part_dir, "pos_bill_wise")
     manifest = _load_manifest(part_dir)
-    need = days_to_pull(days, manifest, today, reread_days(config), part_dir)
+    need = days_to_pull(days, manifest, today, reread_days(config), part_dir, reuse_pull_hours(config) if reuse_hours is None else reuse_hours)
     logger.info(f"erp ingest[pos]: {len(days)} dates in range; reading {len(need)} from the ERP, {len(days) - len(need)} from the warehouse cache")
 
     pulled_rows = 0
+    failed_days: list = []
     if need:
-        conn = erp.connect()
+        connect = (lambda: erp.connect(statement_timeout_s=statement_timeout_s)) if statement_timeout_s else erp.connect
+        conn = connect()
         try:
             erp_source.check_pos_schema(conn)
             for i, d in enumerate(need, 1):
-                raw = next(erp_source.iter_pos_raw(conn, d, d, chunk_days=1))
-                df_day = erp_source.normalise_pos(config, raw)
+                df_day = None
+                for attempt in range(retries + 1):
+                    try:
+                        raw = next(erp_source.iter_pos_raw(conn, d, d, chunk_days=1))
+                        df_day = erp_source.normalise_pos(config, raw)
+                        break
+                    except Exception as exc:  # noqa: BLE001 - only softened when the caller asked for retries / skipping
+                        if not retries and not skip_failed:
+                            raise
+                        logger.warning(f"erp ingest[pos]: {d} attempt {attempt + 1} of {retries + 1} failed: {type(exc).__name__}: {exc}")
+                        try:
+                            conn.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        if attempt < retries:
+                            time.sleep(retry_wait_s)
+                        conn = connect()          # a fresh connection: the failed one may be mid-transaction
+                if df_day is None:
+                    if not skip_failed:
+                        raise IngestError(f"the ERP read for {d} failed after {retries + 1} attempt(s)")
+                    failed_days.append(d.isoformat())
+                    continue
                 target = part_dir / f"{d.isoformat()}.parquet"
                 if len(df_day):
                     df_day.to_parquet(target, index=False)
@@ -150,6 +197,9 @@ def ingest_pos_from_erp(config: Config, session, date_from, date_to, on_progress
     meta = {str(files[0][0]): {"sheet_row_counts": {}, "rows_without_date": 0, "from_warehouse": not need, "missing_optional_columns": []}}
     report = ingest._pos_report_from_df(df, files, meta, sheet_row_counts={}, warehouse_paths=warehouse_paths, rows_without_date=0,
                                         from_warehouse=not need, supersede_report=None, files_missing_optional=None)
+    report.breakdown["erp_failed_days"] = failed_days
+    if failed_days:
+        report.notes.append(f"{len(failed_days)} date(s) could not be read from the ERP and were left as they were: {', '.join(failed_days)}.")
     report.notes.append(f"Source: the ERP (gold_mop.pos_bill_lines), read-only. {len(need)} date(s) read from the ERP now "
                         f"({pulled_rows:,} lines), {len(days) - len(need)} from the warehouse cache of earlier ERP reads.")
     return df, report

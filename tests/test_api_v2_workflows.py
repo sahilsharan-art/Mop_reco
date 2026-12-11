@@ -290,3 +290,65 @@ def test_empty_cms_run_reports_missing_sources_not_server_crash(workflow):
     c,f=workflow;login(c)
     with f() as s:s.query(CmsSlip).delete();s.query(CmsPtcDeposit).delete();s.commit()
     r=c.get('/api/mop/cms');assert r.status_code==409;assert 'No CMS source dates' in r.json()['detail']
+
+
+def test_cms_chain_read_down_the_page_by_store_adds_up_and_matches_the_wide_grid(workflow):
+    c,f=workflow;login(c)
+    body=c.get('/api/mop/cms/stores').json()
+    row={r['store']:r for r in body['rows']}['DEMO-A']
+    assert (row['opening'],row['deposit'],row['cms_same_day'],row['cms_next_day'],row['closing'],row['check'])==(0,20000,15000,0,5000,0)
+    assert body['total']['deposit']==sum(r['deposit'] for r in body['rows']) and body['total']['check']==0
+    assert all(r['check']==0 for r in body['rows'])                       # every store row adds up: opening + deposit - same - next = closing
+    wide={r['STORE NAME']:r for r in c.get('/api/mop/cms').json()['rows']}['DEMO-A']
+    first=[k for k in wide if k.endswith('Deposit')][0]
+    assert wide[first]==row['deposit']                                    # the long and the wide read the same chain
+
+
+def test_cms_store_days_lists_one_store_oldest_first_and_counts_quiet_days(workflow):
+    c,f=workflow;login(c)
+    body=c.get('/api/mop/cms/store-days?store=DEMO-A').json()
+    assert body['store']=='DEMO-A' and body['rows'][0]['date']=='2026-01-01'
+    assert body['rows'][0]['deposit']==20000 and body['rows'][0]['closing']==5000
+    assert [r['date'] for r in body['rows']]==sorted(r['date'] for r in body['rows'])
+    assert body['quiet_days']>=0
+    assert c.get('/api/mop/cms/store-days?store=NO-SUCH').status_code==422
+
+
+def test_cms_day_is_one_deposit_date_across_all_stores_and_ties_to_the_wide_grid(workflow):
+    c,f=workflow;login(c)
+    body=c.get('/api/mop/cms/day?day=2026-01-01').json()
+    assert body['day']=='2026-01-01' and body['first']<=body['day']<=body['last']
+    row={r['store']:r for r in body['rows']}['DEMO-A']
+    assert (row['opening'],row['deposit'],row['cms_same_day'],row['cms_next_day'],row['closing'],row['check'])==(0,20000,15000,0,5000,0)
+    assert all(r['check']==0 for r in body['rows'])                       # opening + deposit - same - next = closing, store by store
+    assert body['total']['deposit']==sum(r['deposit'] for r in body['rows'])
+    one=c.get('/api/mop/cms/store-days?store=DEMO-A').json()['rows'][0]    # the by-store drill reads the same block
+    assert one['date']=='2026-01-01' and one['deposit']==row['deposit'] and one['closing']==row['closing']
+    assert c.get('/api/mop/cms/day').json()['day']==body['last']           # default: the period's last date
+
+
+def test_cms_day_refuses_a_date_outside_the_period_and_needs_sign_in(workflow):
+    c,f=workflow
+    assert c.get('/api/mop/cms/day').status_code==401
+    login(c)
+    r=c.get('/api/mop/cms/day?day=1999-01-01');assert r.status_code==422 and 'Choose a deposit date' in r.json()['detail']
+
+
+def test_cms_long_reads_need_sign_in(workflow):
+    c,f=workflow
+    assert c.get('/api/mop/cms/stores').status_code==401 and c.get('/api/mop/cms/store-days?store=DEMO-A').status_code==401
+
+
+def test_cms_export_is_the_wide_workbook_for_the_period_and_needs_sign_in(workflow):
+    import io, openpyxl
+    c,f=workflow
+    assert c.get('/api/mop/cms/export').status_code==401
+    login(c)
+    r=c.get('/api/mop/cms/export')
+    assert r.status_code==200 and r.headers['content-type'].startswith('application/vnd.openxmlformats') and 'CMS_Reco_' in r.headers['content-disposition']
+    wb=openpyxl.load_workbook(io.BytesIO(r.content))
+    assert 'CMS Reco' in wb.sheetnames
+    ws=wb['CMS Reco']
+    cells=[str(x.value) for row in ws.iter_rows(min_row=4,max_row=ws.max_row) for x in row if x.value is not None]
+    assert 'DEMO-A' in cells                                               # the store rows are there
+    assert any(str(x.value).startswith('=') for row in ws.iter_rows(min_row=4,max_row=6) for x in row)     # closing / totals are live formulas

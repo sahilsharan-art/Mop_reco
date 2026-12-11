@@ -6,6 +6,7 @@ import { api, meQuery, type User } from "../lib/api";
 import { meta } from "../lib/meta";
 import { clearUiState } from "../lib/uiState";
 import { Button } from "../components/ui";
+import { CodeField } from "../components/screens/CodeField";
 export const Route = createFileRoute("/login")({
   ssr: false,
   head: () =>
@@ -19,6 +20,7 @@ function Login() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const change = me.data?.must_change_password;
@@ -32,6 +34,7 @@ function Login() {
             body: JSON.stringify({
               current_password: password,
               new_password: newPassword,
+              code,
             }),
           })
         : await api<User>("/auth/login", {
@@ -41,6 +44,7 @@ function Login() {
       qc.setQueryData(["me"], user);
       setPassword("");
       setNewPassword("");
+      setCode("");
       if (!user.must_change_password) {
         // a different person signing in on this tab must not inherit the previous one's search text, filters or scroll
         clearUiState();
@@ -80,7 +84,7 @@ function Login() {
         </p>
         {!change ? (
           <label>
-            Username
+            Email
             <input
               autoComplete="username"
               required
@@ -110,6 +114,14 @@ function Login() {
               onChange={(e) => setNewPassword(e.target.value)}
             />
           </label>
+        ) : null}
+        {change && me.data?.needs_code ? (
+          <CodeField
+            sendPath="/auth/password/code"
+            masked={me.data.email_masked ?? "your email"}
+            code={code}
+            setCode={setCode}
+          />
         ) : null}
         {error ? (
           <div role="alert" className="alert alert-danger">

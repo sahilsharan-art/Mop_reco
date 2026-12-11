@@ -168,3 +168,78 @@ def test_master_save_reads_back_and_rejects_stale_version(setup):
     assert r.status_code==200,r.text
     assert c.get('/api/mop/masters/store').json()['rows'][0]['store']=='DEMO_A'
     assert c.post('/api/mop/masters/store',headers=h,json=payload).status_code==409
+
+
+# --- emailed one-time code (2026-12-08): an account with a mailbox changes / resets its password only with the code ---
+def _with_mailbox(factory, username, email='banking@citykartstores.com'):
+    with factory() as s:
+        u = s.query(AppUser).filter_by(username=username).one()
+        u.email = email
+        u.require_code = True
+        s.commit()
+
+
+def _capture_mail(monkeypatch):
+    from mop_reco import mailer
+    box = []
+    monkeypatch.setattr(mailer, 'send', lambda to, subject, body: box.append((to, body)))
+    return box
+
+
+def _code_of(box):
+    import re
+    return re.search(r'code is (\d{6})', box[-1][1]).group(1)
+
+
+def test_password_change_with_a_mailbox_needs_the_emailed_code(setup, monkeypatch):
+    c, f = setup
+    _with_mailbox(f, 'demo.operator')
+    box = _capture_mail(monkeypatch)
+    h = login(c)
+    body = {'current_password': PASSWORD, 'new_password': 'Another-pass-77'}
+    assert c.post('/api/mop/auth/password', headers=h, json=body).status_code == 422          # no code yet
+    sent = c.post('/api/mop/auth/password/code', headers=h)
+    assert sent.status_code == 200 and sent.json()['sent_to'] == 'ba***@citykartstores.com'
+    assert box[0][0] == 'banking@citykartstores.com'
+    assert c.post('/api/mop/auth/password', headers=h, json={**body, 'code': '000000'}).status_code == 422
+    ok = c.post('/api/mop/auth/password', headers=h, json={**body, 'code': _code_of(box)})
+    assert ok.status_code == 200, ok.text
+
+
+def test_account_without_a_mailbox_cannot_ask_for_a_code(setup, monkeypatch):
+    c, _ = setup
+    _capture_mail(monkeypatch)
+    h = login(c)
+    assert c.post('/api/mop/auth/password/code', headers=h).status_code == 422
+
+
+def test_admin_reset_and_mailbox_change_go_through_the_accounts_own_mailbox(setup, monkeypatch):
+    c, f = setup
+    _with_mailbox(f, 'demo.operator')
+    box = _capture_mail(monkeypatch)
+    h = login(c, 'demo.admin')
+    with f() as s:
+        target = s.query(AppUser).filter_by(username='demo.operator').one().id
+    reset = {'action': 'reset_password', 'password': 'Temp-pass-4321'}
+    assert c.post(f'/api/mop/users/{target}', headers=h, json=reset).status_code == 422       # no code
+    assert c.post(f'/api/mop/users/{target}/code', headers=h).status_code == 200
+    assert box[-1][0] == 'banking@citykartstores.com'                                           # to the account, not the admin
+    # swapping the mailbox for another one is refused without the code too
+    swap = {'action': 'set_email', 'email': 'attacker@example.com'}
+    assert c.post(f'/api/mop/users/{target}', headers=h, json=swap).status_code == 422
+    assert c.post(f'/api/mop/users/{target}', headers=h, json={**reset, 'code': _code_of(box)}).status_code == 200
+
+
+def test_admin_creates_a_user_by_official_email_who_must_change_the_one_time_password(setup):
+    c, _ = setup
+    h = login(c, 'demo.admin')
+    r = c.post('/api/mop/users', headers=h, json={'username': 'Priya.Shah@CityKartStores.com', 'display_name': 'Priya Shah', 'password': 'One-time-pass-5531', 'role': 'user'})
+    assert r.status_code == 200, r.text
+    assert r.json()['username'] == 'priya.shah@citykartstores.com' and r.json()['must_change_password'] is True
+    bad = c.post('/api/mop/users', headers=h, json={'username': 'someone@gmail.com', 'display_name': 'Some One', 'password': 'One-time-pass-5531'})
+    assert bad.status_code == 422 and 'must end in' in bad.text
+    c2 = TestClient(create_app(setup[1], SimpleNamespace(raw={}, base_dir=Path('.'), sources={}, encoding_for=lambda k: 'utf-8'), ORIGIN), raise_server_exceptions=False)
+    ok = c2.post('/api/mop/auth/login', headers={'Origin': ORIGIN}, json={'username': 'PRIYA.SHAH@citykartstores.com', 'password': 'One-time-pass-5531'})
+    assert ok.status_code == 200 and ok.json()['must_change_password'] is True            # signs in with the email; must choose their own password
+    assert c2.get('/api/mop/bootstrap').status_code == 403                                 # nothing else opens until they have
+    c2.close()

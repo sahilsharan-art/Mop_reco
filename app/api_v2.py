@@ -24,10 +24,11 @@ from sqlalchemy.orm import defer
 import threading
 import time
 
-from mop_reco import auth, queries as q, exceptions, store_tasks as tasks, masters_db as masters, uploads, upload_tools
+from mop_reco import auth, queries as q, exceptions, store_tasks as tasks, masters_db as masters, uploads, upload_tools, store_task_aging as task_aging, sale_basis
 from mop_reco import store_sheet_source as source, float_tracker as floats, run_coverage as rc, manual_match as mm
 from api_v2_timing import install_timing
 from api_v2_cache import DataVersion, ResponseCache, cached_read, latest_run_id
+from api_v2_rights import VIEWER_OK_POSTS, screens_for_path
 import api_v2_notices as notices
 from mop_reco import store_sheet as store_sheet_mod
 from mop_reco import store_scope
@@ -37,6 +38,24 @@ from mop_reco.export import build_export, ExportMeta
 
 LOG = logging.getLogger(__name__)
 PREFIX = '/api/mop'
+# The Store Task screen shows every task of its filter in one list (no 50-row pages); this is only a safety ceiling for one response.
+TASKS_ROWS_MAX = 10000
+
+
+def narrow_dates(lo, hi, date_from: str = '', date_to: str = ''):
+    """The sidebar period narrowed by a screen's own From / To (ISO dates). Each bound can only tighten the period, never widen it."""
+    for v in (date_from, date_to):
+        if v:
+            try:
+                date.fromisoformat(v)
+            except ValueError:
+                raise HTTPException(422, f'"{v}" is not a date (use YYYY-MM-DD).')
+    if date_from and (not lo or date_from > str(lo)):
+        lo = date.fromisoformat(date_from)
+    if date_to and (not hi or date_to < str(hi)):
+        hi = date.fromisoformat(date_to)
+    return lo, hi
+
 SESSION_COOKIE = 'mop_v2_session'
 CSRF_COOKIE = 'mop_v2_csrf'
 
@@ -63,10 +82,19 @@ def clean(value):
     return value
 
 
+def screens_text(u):
+    """The Users table's 'Screens' cell: every screen, or the names of the ones ticked."""
+    if u.role == 'admin' or not u.screens:
+        return 'All screens'
+    return ', '.join(auth.SCREEN_LABELS[x] for x in auth.effective_screens(u))
+
+
 def user_dto(u):
     return {'id': u.id, 'username': u.username, 'display_name': u.display_name,
             'role': u.role, 'active': u.active, 'must_change_password': u.must_change_password,
-            'last_login_at': clean(u.last_login_at), 'locked_until': clean(u.locked_until)}
+            'last_login_at': clean(u.last_login_at), 'locked_until': clean(u.locked_until),
+            'needs_code': auth.needs_code(u), 'email_masked': auth.mask_email(u.email or ''),
+            'screens': auth.effective_screens(u), 'screens_custom': bool(u.screens) and u.role != 'admin'}
 
 
 class Credentials(BaseModel):
@@ -76,6 +104,7 @@ class Credentials(BaseModel):
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=512)
     new_password: str = Field(min_length=1, max_length=512)
+    code: str = Field(default='', max_length=20)
 
 class TextAction(BaseModel):
     text: str = Field(min_length=1, max_length=10000)
@@ -96,15 +125,21 @@ class MasterEdit(BaseModel):
     expected_version: int | None = None
 
 class NewUser(BaseModel):
-    username: str
+    username: str = Field(min_length=1, max_length=200)      # the person's official email address (it is also their mailbox)
     display_name: str
-    password: str
-    role: Literal['admin', 'user'] = 'user'
+    password: str                                           # a one-time password: the person must change it at first sign-in
+    role: Literal['admin', 'user', 'viewer'] = 'user'
+    email: str = Field(default='', max_length=200)
+    require_code: bool = False
+    screens: list[str] | None = None          # None = every screen
 
 class UserAction(BaseModel):
-    action: Literal['activate', 'deactivate', 'unlock', 'role', 'reset_password']
-    role: Literal['admin', 'user'] = 'user'
+    action: Literal['activate', 'deactivate', 'unlock', 'role', 'reset_password', 'set_email', 'set_screens']
+    role: Literal['admin', 'user', 'viewer'] = 'user'
+    screens: list[str] | None = None
     password: str = ''
+    email: str = Field(default='', max_length=200)
+    code: str = Field(default='', max_length=20)
 
 
 def create_app(session_factory=None, config=None, origin=None):
@@ -173,7 +208,18 @@ def create_app(session_factory=None, config=None, origin=None):
         u = auth.resolve_session(s, request.cookies.get(SESSION_COOKIE, ''), auth_cfg())
         if u is None:
             raise HTTPException(401, 'Sign in to continue.')
+        enforce_rights(u, request)
         return u
+
+    def enforce_rights(u, request):
+        """CLAUDE.md 6.58. A Viewer changes nothing (only sign-out and their own password are open to them); a person can call only the routes of the
+        screens they are allowed. Shared figures (Summary, drill-downs, notices, filters) are open to everyone signed in."""
+        path = request.url.path[len(PREFIX):] if request.url.path.startswith(PREFIX) else request.url.path
+        if request.method not in ('GET', 'HEAD', 'OPTIONS') and not auth.can_write(u) and path not in VIEWER_OK_POSTS:
+            raise HTTPException(403, 'Your login is view-only: you can look at everything you are allowed to open, but not change anything.')
+        needed = screens_for_path(path)
+        if needed and u.role != 'admin' and not (set(needed) & set(auth.effective_screens(u))):
+            raise HTTPException(403, 'You do not have access to this screen.')
 
     def signed_in(u=Depends(identity)):
         if u.must_change_password:
@@ -298,8 +344,14 @@ def create_app(session_factory=None, config=None, origin=None):
     def password(data: PasswordChange, request: Request, u=Depends(identity), s=Depends(db)):
         user = s.get(AppUser, u.id)
         auth.change_password(s, user, data.current_password, data.new_password, auth_cfg(),
-                             keep_token_hash=auth.token_hash_of(request.cookies.get(SESSION_COOKIE, '')))
+                             keep_token_hash=auth.token_hash_of(request.cookies.get(SESSION_COOKIE, '')), code=data.code)
         return user_dto(user)
+
+    @app.post(PREFIX + '/auth/password/code')
+    def password_code(u=Depends(identity), s=Depends(db)):
+        """Email the one-time code for changing your own password to the mailbox on file (allowed while a temporary password is still in force)."""
+        user = s.get(AppUser, u.id)
+        return {'sent_to': auth.request_password_code(s, user, 'change', user.display_name, auth_cfg())}
 
     def store_hierarchy_dto(s, loaded):
         """store -> region / cluster for the filter (6.46). A blank one is Unassigned and a store the active-store file dropped is Closed; both are kept."""
@@ -334,7 +386,8 @@ def create_app(session_factory=None, config=None, origin=None):
     def _summary(s, p):
         require_aggregates(s, p)
         run, lo, hi, st = p
-        return clean({'matrix': source.mop_particulars_matrix(s, run.id, lo, hi, st),
+        # 2026-12-07: V2 Total sale = Total digital + Total cash (gift voucher and credit notes are excluded and shown behind it)
+        return clean({'matrix': sale_basis.restate(source.mop_particulars_matrix(s, run.id, lo, hi, st)),
                       'verdict': q.verdict(s, run.id, lo, hi, st), 'risk': q.risk_split(s, lo, hi, st),
                       'trend': q.daily_trend(s, run.id, lo, hi, st), 'exceptions': q.exceptions_by_type(s, lo, hi, st),
                       'cash': source.store_cash_summary(s, run.id, lo, hi, st),
@@ -392,13 +445,14 @@ def create_app(session_factory=None, config=None, origin=None):
         return {'ok': True}
 
     @app.get(PREFIX + '/tasks')
-    def task_rows(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
-                  search: str = '', status: str = '', sort: str = 'Overdue first, oldest due'):
+    def task_rows(request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=TASKS_ROWS_MAX),
+                  search: str = '', status: str = '', sort: str = 'Overdue first, oldest due', task_type: str = '', bdate_from: str = '', bdate_to: str = ''):
         def compute():
             # default = the live tasks (open, replied, under review); 'all' shows closed ones too, as the Streamlit page did
             wanted = None if status == 'all' else ([status] if status else [tasks.OPEN, tasks.REPLIED, tasks.UNDER_REVIEW])
-            filters = {'date_from': p[1], 'date_to': p[2], 'store': p[3], 'search': search or None, 'statuses': wanted}
-            frame = tasks.tasks_page(s, date.today(), sort, limit, offset, **filters)
+            lo, hi = narrow_dates(p[1], p[2], bdate_from, bdate_to)
+            filters = {'date_from': lo, 'date_to': hi, 'store': p[3], 'search': search or None, 'statuses': wanted, 'types': [task_type] if task_type else None}
+            frame = task_aging.restate_age(tasks.tasks_page(s, date.today(), sort, limit, offset, **filters), date.today())
             total = tasks._filtered(s, **filters).count()
             return {'rows': clean(frame), 'total': total, 'summary': clean(tasks.tiles(s, date.today(), **filters))}
         return cached_read(response_cache, data_version, request, s, 'tasks', compute, run_id=p[0].id)
@@ -529,35 +583,52 @@ def create_app(session_factory=None, config=None, origin=None):
 
     @app.get(PREFIX + '/users')
     def user_rows(u=Depends(admin), s=Depends(db)):
-        return {'rows': [user_dto(x) for x in auth.list_users(s)]}
+        return {'rows': [{**user_dto(x), 'email': x.email or '', 'screens_access': screens_text(x)} for x in auth.list_users(s)]}
 
     @app.post(PREFIX + '/users')
     def new_user(data: NewUser, u=Depends(admin), s=Depends(db)):
         return user_dto(auth.create_user(s, data.username, data.display_name, data.role, data.password, u.display_name,
-                                       must_change=True, cfg=auth_cfg()))
+                                       must_change=True, cfg=auth_cfg(), email=data.email or None, require_code=data.require_code,
+                                       screens=data.screens))
+
+    @app.post(PREFIX + '/users/{user_id}/code')
+    def user_code(user_id: int, u=Depends(admin), s=Depends(db)):
+        """Email a one-time code to the ACCOUNT's own mailbox (never to the administrator asking) - needed to reset its password or change its mailbox."""
+        user = s.get(AppUser, user_id)
+        if user is None:
+            raise HTTPException(404, 'No such user.')
+        return {'sent_to': auth.request_password_code(s, user, 'reset', u.display_name, auth_cfg())}
 
     @app.post(PREFIX + '/users/{user_id}')
     def update_user(user_id: int, data: UserAction, u=Depends(admin), s=Depends(db)):
-        if data.action in ('activate', 'deactivate'):
+        if data.action == 'set_email':
+            auth.set_email(s, user_id, data.email or None, u.display_name, auth_cfg(), code=data.code)
+        elif data.action in ('activate', 'deactivate'):
             auth.set_active(s, user_id, data.action == 'activate', u.display_name)
         elif data.action == 'unlock':
             auth.unlock(s, user_id, u.display_name)
         elif data.action == 'role':
             auth.set_role(s, user_id, data.role, u.display_name)
+        elif data.action == 'set_screens':
+            auth.set_screens(s, user_id, data.screens, u.display_name)
         else:
-            auth.admin_reset_password(s, user_id, data.password, u.display_name, auth_cfg())
-        return {'ok': True}
+            auth.admin_reset_password(s, user_id, data.password, u.display_name, auth_cfg(), code=data.code)
+        s.expire_all()
+        return {'ok': True, **user_dto(s.get(AppUser, user_id))}
 
     @app.get(PREFIX + '/export/{kind}')
-    def export(kind: Literal['cash', 'float', 'tasks', 'exceptions'], p=Depends(period), u=Depends(signed_in), s=Depends(db), status: str = '', search: str = ''):
+    def export(kind: Literal['cash', 'float', 'tasks', 'exceptions'], p=Depends(period), u=Depends(signed_in), s=Depends(db), status: str = '', search: str = '',
+               task_type: str = '', bdate_from: str = '', bdate_to: str = ''):
         run, lo, hi, st = p
         if kind == 'cash': frame = sheet(s, p)
         elif kind == 'float': frame = float_frame(s, p)
-        elif kind == 'tasks': frame = tasks.tasks_all(s, date.today(), date_from=lo, date_to=hi, store=st, search=search or None, statuses=[status] if status else None)
+        elif kind == 'tasks': frame = task_aging.restate_age(tasks.tasks_all(s, date.today(), date_from=narrow_dates(lo, hi, bdate_from, bdate_to)[0], date_to=narrow_dates(lo, hi, bdate_from, bdate_to)[1], store=st, search=search or None, statuses=[status] if status else None, types=[task_type] if task_type else None), date.today())
         else: frame = q.exception_export(s, lo, hi, st, exception_types(s), statuses=(status,) if status else None).drop(columns=['detail', 'exception_key'], errors='ignore')
         filters = {'store': store_scope.label(st).capitalize(), 'status': status or 'Default'}
         if kind == 'tasks':
             filters['search'] = search       # only tasks are filtered by search on the server; the other grids are searched on screen only
+            filters['type'] = task_type or 'All'
+            filters['task dates'] = f'{bdate_from or "-"} to {bdate_to or "-"}'
         value_column = {'exceptions': 'amount'}.get(kind)
         result = build_export(frame, ExportMeta(run_id=run.id, run_timestamp=run.started_at, date_from=lo, date_to=hi,
                               filters=filters, value_column=value_column, title=kind))

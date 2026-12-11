@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useSuspenseQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Undo2, History } from "lucide-react";
+import { Plus, Undo2, History, Download } from "lucide-react";
 import { toast } from "sonner";
 import {
   api,
+  download,
   params,
   screenQuery,
   type Row,
@@ -12,12 +13,15 @@ import {
 import { cmsPath } from "../../lib/paths";
 import { Button, Modal } from "../ui";
 import { DataTable } from "../DataTable";
+import { CmsStoreView } from "./CmsStoreView";
+import { CmsDayView } from "./CmsDayView";
 import type { Level } from "../Drill";
 import { ReviewAction } from "../ReviewAction";
 import { useWorkspace } from "../Workspace";
 import { useUiState, pickAllowed } from "../../lib/uiState";
+import type { ColumnFilters } from "../../lib/columnFilter";
 // the page tabs; a remembered tab that is not one of these is dropped on read
-const CMS_TABS = ["deposit chain", "override history", "controls", "remarks"];
+const CMS_TABS = ["by store", "date wise", "wide grid", "override history", "controls", "remarks"];
 
 export function CmsPage() {
   const { filter } = useWorkspace();
@@ -27,10 +31,13 @@ export function CmsPage() {
   const table = data as TableData & { overrides: Row[]; controls: Row[] };
   const [storedTab, setTab] = useUiState<string>("cms.tab", CMS_TABS[0]);
   const tab = pickAllowed(storedTab, CMS_TABS, CMS_TABS[0]);
+  // the wide grid's column filters, kept across page switches under a key of their own (the by-store table has "cms.stores.filters")
+  const [wideFilters, setWideFilters] = useUiState<ColumnFilters>("cms.wide.filters", {});
   const [create, setCreate] = useState(false);
+  const [exporting, setExporting] = useState(false); // the full-period workbook takes some seconds to build
   const [reverse, setReverse] = useState<Row | null>(null);
   const rows =
-    tab === "deposit chain"
+    tab === "wide grid"
       ? table.rows
       : tab === "override history"
         ? table.overrides
@@ -45,10 +52,25 @@ export function CmsPage() {
             is rebuilt across the full chain.
           </p>
         </div>
-        <Button onClick={() => setCreate(true)}>
-          <Plus size={16} />
-          Enter override
-        </Button>
+        <div className="section-actions">
+          <Button
+            variant="secondary"
+            disabled={exporting}
+            onClick={() => {
+              setExporting(true);
+              download(`/cms/export?${params(filter)}`)
+                .catch((e) => toast.error(String(e.message ?? e)))
+                .finally(() => setExporting(false));
+            }}
+          >
+            <Download size={16} />
+            {exporting ? "Preparing the workbook…" : "Export to Excel"}
+          </Button>
+          <Button onClick={() => setCreate(true)}>
+            <Plus size={16} />
+            Enter override
+          </Button>
+        </div>
       </div>
       <div className="segmented">
         {CMS_TABS.map(
@@ -58,18 +80,25 @@ export function CmsPage() {
               variant={tab === t ? "primary" : "secondary"}
               onClick={() => setTab(t)}
             >
-              {t}
+              {t.toUpperCase()}
             </Button>
           ),
         )}
       </div>
       {tab === "remarks" ? (
         <CmsRemarks />
+      ) : tab === "by store" ? (
+        <CmsStoreView />
+      ) : tab === "date wise" ? (
+        <CmsDayView />
       ) : (
         <DataTable
           rows={rows ?? []}
           columns={Object.keys(rows?.[0] ?? {})}
           caption={tab}
+          rupees={tab === "wide grid"}
+          columnFilters={tab === "wide grid" ? wideFilters : undefined}
+          onColumnFiltersChange={tab === "wide grid" ? setWideFilters : undefined}
           drillFor={tab === "override history" || tab === "controls" ? undefined : cmsDrill(filter)}
           actions={
             tab === "override history"

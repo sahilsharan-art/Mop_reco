@@ -15,6 +15,7 @@ import { DataTable } from "../DataTable";
 import { ReviewAction } from "../ReviewAction";
 import { useUiState, pickAllowed } from "../../lib/uiState";
 import { MasterModal } from "./MasterModal";
+import { DataNotes } from "./DataNotes";
 export function MastersPage() {
   const { bootstrap } = useWorkspace();
   const qc = useQueryClient();
@@ -85,6 +86,7 @@ export function MastersPage() {
         columns={table.fields ?? []}
         caption="master rows"
       />
+      <DataNotes />
       {edit ? (
         <MasterModal
           name={name}

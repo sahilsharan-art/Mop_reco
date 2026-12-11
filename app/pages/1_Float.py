@@ -255,6 +255,8 @@ st.caption(f"{fmt_count(len(view_df))} row(s) in this view.")
 def _float_cell(row) -> str:
     # Flagged, never hidden — a negative float is a real number (catch-up or
     # misdated deposit), not an error to floor away (2026-09-15).
+    if pd.isna(row["float_amount"]):
+        return "—"          # no cash deposit that day: float is not calculated (2026-12-07)
     text = money_cell(row["float_amount"])
     return f"⚠ {text}" if row["negative_float"] else text
 
@@ -290,7 +292,7 @@ picked = list(event.selection.rows) if event and event.selection else []
 if picked:
     row = view_df.iloc[picked[0]]
     st.markdown(f"###### {row['store']} on {display_date(row['business_date'])} "
-               f"({row['day_name']}) — float {money_table(row['float_amount'])}, "
+               f"({row['day_name']}) — float {'not calculated (no deposit)' if pd.isna(row['float_amount']) else money_table(row['float_amount'])}, "
                f"threshold {money_table(row['float_threshold'])} "
                f"(closing balance {money_table(row['closing_balance'])})")
 

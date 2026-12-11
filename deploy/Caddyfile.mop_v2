@@ -3,7 +3,7 @@
 #   /api/mop/*  -> the Python API   (127.0.0.1:8092, private)
 #   everything else -> the React host (127.0.0.1:8093, private)
 # The browser must reach the application at exactly the address written in MOP_V2_ORIGIN (production.env V2_ORIGIN).
-# HTTPS is added in front of this by the infrastructure team (a certificate on their terminator); until then the session cookie is not Secure.
+# HTTPS is added in front of this by the shared Caddy on this server (deploy\mop.caddy); the API sets the session cookie Secure when V2_ORIGIN is https://.
 {
 	admin off
 	auto_https off
@@ -12,7 +12,11 @@
 	storage file_system {$MOP_CADDY_DATA}
 }
 
-:{$MOP_V2_PORT} {
+# Plain HTTP on purpose (http://): HTTPS is the shared Caddy's job. NOTE: a host written in a site address (127.0.0.1:8091) is only something to MATCH,
+# and makes Caddy serve HTTPS on every interface - so where to listen is set with `bind`. MOP_V2_BIND unset = every IPv4 address (the original LAN
+# set-up); 127.0.0.1 = only this server: the shared Caddy's HTTPS site (mop.caddy, https://mop.citykartstores.com) is then the only way in.
+http://:{$MOP_V2_PORT} {
+	bind {$MOP_V2_BIND:0.0.0.0}
 	request_body {
 		max_size 1GB
 	}

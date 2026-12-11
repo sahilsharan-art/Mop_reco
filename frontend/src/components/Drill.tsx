@@ -1,7 +1,8 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { Fragment, createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Download, X, ChevronRight, ArrowLeft, Calculator, Info, Search } from "lucide-react";
 import { api, params, money, fullRupees, croreText, displayDate, type Row } from "../lib/api";
+import { useUnit } from "../lib/unit";
 import { useWorkspace } from "./Workspace";
 import { Button } from "./ui";
 import { Grid, type Col } from "./screens/shared";
@@ -93,16 +94,15 @@ function useDrillData<T>(path: string, extra: Record<string, string>) {
   return useQuery({ queryKey: ["screen", "drill", path, params(filter, extra)], queryFn: ({ signal }) => api<T>(`${path}?${params(filter, extra)}`, { signal }), retry: false });
 }
 
+/** The panel's headline figure: ONE amount, in the unit the Rs / Cr switch is on (crore, or the exact rupee figure). The exact rupees are always
+ * available on hover, so the figure is never shown twice and never loses its exact value. */
 function Exact({ value, label, formula, note }: { value: number; label: string; formula?: string; note?: string }) {
+  const unit = useUnit();
   return (
     <section className="drill-exact">
       <div>
         <span>{label}</span>
-        <strong>{fullRupees(value)}</strong>
-      </div>
-      <div className="drill-crore">
-        <span>Crore equivalent</span>
-        <b>{croreText(value)}</b>
+        <strong title={fullRupees(value)}>{unit === "crore" ? croreText(value) : fullRupees(value)}</strong>
       </div>
       {formula ? <p><Calculator size={14} /> {formula}</p> : null}
       {note ? <p className="muted"><Info size={14} /> {note}</p> : null}
@@ -127,6 +127,46 @@ function Strip({ items }: { items: { label: string; value: string; sub?: string 
 function Amount({ value, onClick }: { value: unknown; onClick?: () => void }) {
   if (!onClick) return <>{money(value)}</>;
   return <button type="button" className="amount-link" onClick={onClick}>{money(value)}</button>;
+}
+
+type Bifurcation = { formula: string; included: { key: string; label: string; amount: number }[]; total: number; excluded: { key: string; label: string; amount: number }[]; note: string };
+
+/** Total sale split into its parts (2026-12-07): the two lines that ARE added (digital, cash) and the three that are shown beside it and NOT added
+ * (gift voucher redeemed, credit note received, credit note issued). A line with an amount opens its own date-wise breakdown. */
+function SaleBifurcation({ b, push, label }: { b: Bifurcation; push?: (l: Level) => void; label: string }) {
+  const open = (key: string) => (push ? () => push({ kind: "sale-dates", focus: key as SaleFocus }) : undefined);
+  const share = (v: number) => (b.total ? `${((v / b.total) * 100).toFixed(1)}%` : "");
+  return (
+    <section className="drill-bif" aria-label={`${label}: what it is made of`}>
+      <div className="bif-group">
+        {b.included.map((l) => (
+          <div className="bif-row" key={l.key}>
+            <span className="bif-badge bif-plus" aria-hidden>+</span>
+            <span className="bif-label">{l.label}</span>
+            <span className="bif-share">{share(l.amount)}</span>
+            <span className="bif-amount"><Amount value={l.amount} onClick={l.amount ? open(l.key) : undefined} /></span>
+          </div>
+        ))}
+      </div>
+      <div className="bif-row bif-total">
+        <span className="bif-badge bif-equals" aria-hidden>=</span>
+        <span className="bif-label">Total sale</span>
+        <span className="bif-share" />
+        <span className="bif-amount">{money(b.total)}</span>
+      </div>
+      <div className="bif-memo">
+        <div className="bif-memo-head"><span>Not added into Total sale</span></div>
+        {b.excluded.map((l) => (
+          <div className="bif-row bif-excluded" key={l.key}>
+            <span className="bif-badge bif-dot" aria-hidden />
+            <span className="bif-label">{l.label}</span>
+            <span className="bif-share" />
+            <span className={`bif-amount${l.amount < 0 ? " bif-negative" : ""}`}><Amount value={l.amount} onClick={l.amount ? open(l.key) : undefined} /></span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 function Loading({ q }: { q: { isLoading: boolean; error: unknown } }) {
@@ -177,7 +217,7 @@ function LevelView({ level, push }: { level: Level; push: (l: Level) => void }) 
 
 type SaleRow = { digital: number; cash: number; other: number; total: number; bills: number; gift_voucher: number; credit_note_issued: number; credit_note_received: number };
 function SaleDates({ level, push }: { level: Extract<Level, { kind: "sale-dates" }>; push: (l: Level) => void }) {
-  const q = useDrillData<{ rows: (SaleRow & { business_date: string })[]; total: SaleRow; formula: string }>("/drill/sale/dates", {});
+  const q = useDrillData<{ rows: (SaleRow & { business_date: string })[]; total: SaleRow; formula: string; bifurcation?: Bifurcation }>("/drill/sale/dates", {});
   const [month, setMonth] = useState("");
   const [find, setFind] = useState("");
   const rows = (q.data?.rows ?? []).filter((r) => (!month || r.business_date.startsWith(month)) && (!find || r.business_date.includes(find) || dd(r.business_date).includes(find)));
@@ -192,18 +232,22 @@ function SaleDates({ level, push }: { level: Extract<Level, { kind: "sale-dates"
     { key: "business_date", title: "Business date", cell: (r) => dd(String(r["business_date"])) },
     { key: "bills", title: "Bills", cell: (r) => n0(r["bills"]) },
     link("digital", "Digital sale"), link("cash", "Cash sale"),
-    ...(["gift_voucher", "credit_note_issued", "credit_note_received"].includes(fk) ? [link(fk, FOCUS_NAME[focus])] : [{ key: "other", title: "Gift voucher & credit notes", cell: (r: Row) => money(r["other"]) } as Col]),
     link("total", "Total sale"),
+    ...(["gift_voucher", "credit_note_issued", "credit_note_received"].includes(fk) ? [link(fk, FOCUS_NAME[focus])] : []),
   ];
   return (
     <>
-      <Exact value={Number((q.data?.total as unknown as Record<string, number> | undefined)?.[fk] ?? 0)} label={`${FOCUS_NAME[focus]} — whole period`} formula={q.data?.formula}
-        note="Click a date's amount to see its stores, then a store's amount to see its bills." />
+      {focus === "total" && q.data?.bifurcation ? (
+        // the bifurcation below already states the Total sale figure, so the separate headline card is not drawn for it
+        <SaleBifurcation b={q.data.bifurcation} push={push} label="Total sale" />
+      ) : (
+        <Exact value={Number((q.data?.total as unknown as Record<string, number> | undefined)?.[fk] ?? 0)} label={`${FOCUS_NAME[focus]} — whole period`}
+          note="Click a date's amount to see its stores, then a store's amount to see its bills." />
+      )}
       <Loading q={q} />
       {q.data ? (
         <>
           <div className="drill-tools">
-            <h3>Date-wise {FOCUS_NAME[focus].toLowerCase()} ({n0(rows.length)} dates)</h3>
             <select aria-label="Month" value={month} onChange={(e) => setMonth(e.target.value)}>
               <option value="">All months</option>
               {months.map((m) => <option key={m} value={m}>{m}</option>)}
@@ -212,8 +256,8 @@ function SaleDates({ level, push }: { level: Extract<Level, { kind: "sale-dates"
           </div>
           <Grid columns={cols} rows={rows as unknown as Row[]} rowKey={(r) => String(r["business_date"])} />
           <p className="drill-total">Shown: <b>{money(shownTotal)}</b></p>
-          <Footer count={rows.length} onExport={() => exportCsv("date-wise-sale.csv", ["Business date", "Bills", "Digital sale", "Cash sale", "Gift voucher & credit notes", "Total sale"],
-            rows.map((r) => [dd(r.business_date), r.bills, r.digital, r.cash, r.other, r.total]))} />
+          <Footer count={rows.length} onExport={() => exportCsv("date-wise-sale.csv", ["Business date", "Bills", "Digital sale", "Cash sale", "Total sale"],
+            rows.map((r) => [dd(r.business_date), r.bills, r.digital, r.cash, r.total]))} />
         </>
       ) : null}
     </>
@@ -222,28 +266,33 @@ function SaleDates({ level, push }: { level: Extract<Level, { kind: "sale-dates"
 
 function SaleStores({ level, push }: { level: Extract<Level, { kind: "sale-stores" }>; push: (l: Level) => void }) {
   const focus: SaleFocus = level.focus ?? "total";
-  const q = useDrillData<{ rows: (SaleRow & { store: string; share_pct: number })[]; total: SaleRow }>("/drill/sale/stores", { business_date: level.date });
+  const q = useDrillData<{ rows: (SaleRow & { store: string; cluster: string; share_pct: number })[]; total: SaleRow; bifurcation?: Bifurcation }>("/drill/sale/stores", { business_date: level.date });
   const [find, setFind] = useState("");
-  const rows = (q.data?.rows ?? []).filter((r) => !find || r.store.toLowerCase().includes(find.toLowerCase()));
+  // the filter finds a store code or a cluster name
+  const rows = (q.data?.rows ?? []).filter((r) => !find || r.store.toLowerCase().includes(find.toLowerCase()) || String(r.cluster ?? "").toLowerCase().includes(find.toLowerCase()));
   const cols: Col[] = [
     { key: "store", title: "Store" },
+    { key: "cluster", title: "Cluster" },
     { key: "bills", title: "Bills", cell: (r) => n0(r["bills"]) },
     { key: "digital", title: "Digital sale", cell: (r) => <Amount value={r["digital"]} onClick={focus === "digital" ? () => push({ kind: "sale-bills", date: level.date, store: String(r["store"]), focus }) : undefined} /> },
     { key: "cash", title: "Cash sale", cell: (r) => <Amount value={r["cash"]} onClick={focus === "cash" ? () => push({ kind: "sale-bills", date: level.date, store: String(r["store"]), focus }) : undefined} /> },
-    { key: "other", title: "Gift voucher & credit notes", cell: (r) => <Amount value={r["other"]} onClick={["gift_voucher", "credit_note_issued", "credit_note_received"].includes(focus) ? () => push({ kind: "sale-bills", date: level.date, store: String(r["store"]), focus }) : undefined} /> },
     { key: "share_pct", title: "Share", cell: (r) => pct(r["share_pct"]) },
     { key: "total", title: "Store sale", cell: (r) => <Amount value={r["total"]} onClick={focus === "total" ? () => push({ kind: "sale-bills", date: level.date, store: String(r["store"]), focus }) : undefined} /> },
+    ...(["gift_voucher", "credit_note_issued", "credit_note_received"].includes(focus)
+      ? [{ key: "other", title: FOCUS_NAME[focus], cell: (r: Row) => <Amount value={r["other"]} onClick={() => push({ kind: "sale-bills", date: level.date, store: String(r["store"]), focus })} /> } as Col]
+      : []),
   ];
   return (
     <>
       <Exact value={Number((q.data?.total as unknown as Record<string, number> | undefined)?.[focus === "gift_voucher" || focus === "credit_note_issued" || focus === "credit_note_received" ? focus : focus] ?? 0)} label={`${FOCUS_NAME[focus]} on ${dd(level.date)}`} note="Click a store's amount to see its bills for this date." />
+      {focus === "total" && q.data?.bifurcation ? <SaleBifurcation b={q.data.bifurcation} label={`Total sale on ${dd(level.date)}`} /> : null}
       <Loading q={q} />
       {q.data ? (
         <>
-          <div className="drill-tools"><h3>Store-wise sale ({n0(rows.length)} stores)</h3><Find value={find} set={setFind} placeholder="Filter store…" /></div>
+          <div className="drill-tools"><h3>Store-wise sale ({n0(rows.length)} stores)</h3><Find value={find} set={setFind} placeholder="Filter store or cluster…" /></div>
           <Grid columns={cols} rows={rows as unknown as Row[]} rowKey={(r) => String(r["store"])} />
-          <Footer count={rows.length} onExport={() => exportCsv(`store-wise-sale-${level.date}.csv`, ["Store", "Bills", "Digital sale", "Cash sale", "Gift voucher & credit notes", "Share %", "Store sale"],
-            rows.map((r) => [r.store, r.bills, r.digital, r.cash, r.other, r.share_pct.toFixed(2), r.total]))} />
+          <Footer count={rows.length} onExport={() => exportCsv(`store-wise-sale-${level.date}.csv`, ["Store", "Cluster", "Bills", "Digital sale", "Cash sale", "Share %", "Store sale"],
+            rows.map((r) => [r.store, r.cluster, r.bills, r.digital, r.cash, r.share_pct.toFixed(2), r.total]))} />
         </>
       ) : null}
     </>

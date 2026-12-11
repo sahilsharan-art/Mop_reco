@@ -1,0 +1,54 @@
+# MOP Reconciliation site for the shared Caddy on 10.0.1.98 (the one run by task CitykartSkillKart-Caddy). Owned by MOP.
+# Live copy: D:\Citykart_Applications\Citykart_MOP_FINANCE_APP\caddy\mop.caddy, read by the shared Caddyfile through
+#   import D:/Citykart_Applications/Citykart_MOP_FINANCE_APP/caddy/*.caddy
+# Same rules as ckam.caddy / ckdesk.caddy: a plain site block only; never edit the live file in place (write mop.caddy.new, check with
+# D:\Citykart_Tools\caddy\reload-caddy.ps1 -Check -Candidate <file>, rename, reload with the same wrapper); never run caddy by hand;
+# undo = rename mop.caddy to mop.caddy.off and reload with the wrapper. Plain ASCII, LF line ends, copied as bytes.
+#
+# MOP's own proxy (tools\caddy, port V2_PORT = 8091, bound to 127.0.0.1 once this is live) sends /api/mop/* to the Python API and the rest to the
+# React host, and compresses, so this block only terminates HTTPS.
+# Certificate: Caddy's OWN local CA (`tls internal`), because this finance application is reachable from the office network ONLY - the name has an
+# internal DNS record (-> 10.0.1.98) and deliberately no public one, so Let's Encrypt (which the other, public, sites use) cannot issue for it.
+# Browsers trust it once IT installs Caddy's root certificate (exports\mop-caddy-root.crt, a PUBLIC file) on the office PCs through group policy.
+
+mop.citykartstores.com {
+	tls internal
+
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		# one day while the site is new; raise to 31536000 once it has run cleanly for a while
+		Strict-Transport-Security "max-age=86400"
+	}
+
+	# uploads (POS / settlement files) are large; MOP's own proxy allows 1 GB
+	request_body {
+		max_size 1GB
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:8091 {
+			transport http {
+				dial_timeout 3s
+				response_header_timeout 300s
+				read_timeout 300s
+			}
+		}
+	}
+
+	# Caddy hides Cookie, Set-Cookie and Authorization from its log; Referer is dropped as well.
+	log {
+		output file D:/Citykart_Applications/Citykart_MOP_FINANCE_APP/logs/caddy-mop-access.log {
+			roll_size 50MiB
+			roll_keep 10
+		}
+		format filter {
+			wrap json
+			fields {
+				request>headers>Referer delete
+			}
+		}
+	}
+}

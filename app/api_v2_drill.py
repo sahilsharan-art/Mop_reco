@@ -27,9 +27,10 @@ from sqlalchemy import func
 
 from api_v2_cache import cached_read
 from mop_reco import manual_match as mm
+from mop_reco import masters_db as masters
 from mop_reco import gateway_agg
 from mop_reco import gateway_frame as gateway_frame_module
-from mop_reco import mop_matrix
+from mop_reco import mop_matrix, sale_basis
 from mop_reco import store_scope
 from mop_reco import store_sheet_source as source
 from mop_reco.db import ManualMatch, MopDayAgg, R1BillLine
@@ -128,7 +129,8 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period, response_cache, 
                 if bucket in row:
                     row[bucket] += value
         for row in out.values():
-            row["total"] = row["digital"] + row["cash"] + row["other"]
+            # 2026-12-07: Total sale = digital + cash; gift voucher and credit notes (`other`) are shown beside it, never added into it
+            row["total"] = row["digital"] + row["cash"]
         return out
 
     bill_count_cache = {}
@@ -164,8 +166,7 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period, response_cache, 
             bills = sum(v for k, v in counts.items() if store_scope.contains(st, k))
             rows.append({"business_date": d, "bills": bills, **per[d]})
         total = {k: sum(r[k] for r in rows) for k in ("digital", "cash", "other", "total", "gift_voucher", "credit_note_issued", "credit_note_received")}
-        return clean({"rows": rows, "total": total, "dates": len(rows),
-                      "formula": "Total sale = Total digital + Total cash + Gift voucher + Credit note received + Credit note issued"})
+        return clean({"rows": rows, "total": total, "dates": len(rows), "formula": sale_basis.FORMULA, "bifurcation": sale_basis.bifurcation(total)})
 
     @app.get(prefix + "/drill/sale/stores")
     def sale_stores(business_date: date, request: Request, p=Depends(period), u=Depends(signed_in), s=Depends(db)):
@@ -177,10 +178,16 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period, response_cache, 
         per = pivot(sale_rows(s, run.id, business_date, business_date, st, by_date=d, by_store=True), 1)
         counts = bill_counts(d)
         day_total = sum(v["total"] for v in per.values())
-        rows = [{"store": k, "bills": counts.get(k, 0), **v, "share_pct": (v["total"] / day_total * 100) if day_total else 0.0} for k, v in per.items()]
+        # the cluster of each store comes from the store master (blank = Unassigned, a store the latest file no longer lists = Closed; never guessed)
+        try:
+            cluster_of = store_scope.Hierarchy.from_rows(masters.current_rows(s, "store")).cluster_of
+        except Exception:  # noqa: BLE001 - a master that cannot be read must not take the sale drill-down down; the column then says Unassigned
+            cluster_of = {}
+        rows = [{"store": k, "cluster": cluster_of.get(k, store_scope.UNASSIGNED), "bills": counts.get(k, 0), **v,
+                 "share_pct": (v["total"] / day_total * 100) if day_total else 0.0} for k, v in per.items()]
         rows.sort(key=lambda r: (-r["total"], r["store"]))
         total = {k: sum(r[k] for r in rows) for k in ("bills", "digital", "cash", "other", "total", "gift_voucher", "credit_note_issued", "credit_note_received")}
-        return clean({"business_date": d, "rows": rows, "total": total})
+        return clean({"business_date": d, "rows": rows, "total": total, "bifurcation": sale_basis.bifurcation(total)})
 
     # ---------------------------------------------------------------------------------------------------------- sale: bill-wise
     @app.get(prefix + "/drill/sale/bills")
@@ -201,6 +208,9 @@ def register(app, *, db, signed_in, cfg, clean, prefix, period, response_cache, 
         if bucket:
             buckets = mop_matrix.load_mop_buckets(cfg())
             pos = pos[pos["mop"].map(lambda m: buckets.get(str(m)) == bucket)]
+        else:
+            # Total sale = digital + cash: a gift voucher / credit note line is not part of it (open them from the bifurcation)
+            pos = pos[pos["mop_class"].isin(["cash", "digital", "digital_noref"])]
         lines = (s.query(R1BillLine.bill_no, R1BillLine.line_seq, R1BillLine.matched, R1BillLine.matched_gateway, R1BillLine.payment_mode, R1BillLine.matched_txn_ref)
                  .filter(R1BillLine.run_id == run.id, R1BillLine.business_date == d, R1BillLine.store == target_store).all())
         matched = {(str(b), int(q or 0)): (bool(m), g, pm, ref) for b, q, m, g, pm, ref in lines}

@@ -124,14 +124,14 @@ describe("Summary layout", () => {
     expect(view).toContain("<StoreExposureCard");
     expect(view).not.toContain("<DataTable");
   });
-  it("lists the three collapsed sections inside one .dock grid, each as a card", () => {
+  it("lists the matched-bills section inside the .dock grid, each as a card", () => {
     expect(tables).toContain('className="dock"');
     const dock = tables.slice(tables.indexOf('className="dock"'));
-    expect(dock.indexOf("<ByDate")).toBeGreaterThan(-1);
+    expect(dock.indexOf("<ByDate")).toBe(-1);      // moved to Cash Position
     expect(dock.indexOf("<Matched")).toBeGreaterThan(-1);
-    expect(dock.indexOf("<DataNotes")).toBeGreaterThan(-1);
-    expect(tables.match(/<Collapsible[^>]*\bcard\b/g)?.length).toBe(3);
-    expect(tables.match(/<Collapsible[^>]*icon=\{/g)?.length).toBe(3);
+    expect(dock.indexOf("<DataNotes")).toBe(-1);   // moved to Masters
+    expect(tables.match(/<Collapsible[^>]*\bcard\b/g)?.length).toBe(1);
+    expect(tables.match(/<Collapsible[^>]*icon=\{/g)?.length).toBe(1);
   });
   it("Collapsible takes an icon and a card look, and an open card spans the row", () => {
     const s = read("components/screens/shared.tsx");

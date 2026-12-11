@@ -130,7 +130,8 @@ def auto_remark_for(d: date) -> str:
 # without a caller having to recompute `float_amount < 0` itself.
 FIELDS = ["store", "business_date", "day_name", "opening_balance", "cash_sale",
          "cash_deposit", "float_amount", "float_threshold", "high_float",
-         "days_held_high", "cash_received", "closing_balance", "negative_float"]
+         "days_held_high", "cash_received", "closing_balance", "negative_float",
+         "float_applies"]
 
 
 def build_float_grid(sheet: pd.DataFrame, config_raw: dict) -> pd.DataFrame:
@@ -153,11 +154,24 @@ def build_float_grid(sheet: pd.DataFrame, config_raw: dict) -> pd.DataFrame:
     real number that must stay visible, not zero. See
     `negative_float_rows()` for the drill-down.
 
+    **Float is calculated only on a day the store made a cash deposit
+    (2026-12-07, on instruction).** Float is what the store still holds AFTER
+    banking (opening 100, deposited 90 -> float 10). On a day with no deposit
+    (the CMS was not done) there is nothing banked, opening + the day's sale
+    = closing, and the store is simply carrying two days' funds - there is no
+    float to calculate, so `float_amount` is left empty (NaN, shown as a dash),
+    `float_applies` is False and the day is never "high float" or "negative
+    float". The cash-book columns (opening, cash sale, deposit, closing) are
+    untouched; the store sheet's own column N (= H - I) is NOT changed - this
+    is how the Float register reads it, nothing else. (A store that does not
+    bank is the Store Task "CMS not done" item, not a float item.)
+
     `days_held_high` is consecutive business days (calendar days in the
     loaded range, in order — the store sheet has no gaps) this store's
     FLOAT — not closing balance — has stood above its threshold, UP TO AND
     INCLUDING this date; it resets to 0 the first day float drops back at or
-    below threshold.
+    below threshold. A day with no deposit has no float, so it is SKIPPED: it
+    neither extends the streak nor resets it (and shows 0 itself).
     """
     if sheet.empty:
         return pd.DataFrame(columns=FIELDS)
@@ -170,7 +184,10 @@ def build_float_grid(sheet: pd.DataFrame, config_raw: dict) -> pd.DataFrame:
         lambda d: DAY_NAMES[date.fromisoformat(d).weekday()])
     grid["float_threshold"] = grid["store"].map(
         lambda s: threshold_for(s, config_raw))
-    grid["high_float"] = grid["float_amount"] > grid["float_threshold"]
+    # float exists only after a deposit; without one it is not calculated (NaN), never zero and never "opening"
+    grid["float_applies"] = grid["cash_deposit"] > 0
+    grid["float_amount"] = grid["float_amount"].where(grid["float_applies"])
+    grid["high_float"] = grid["float_amount"] > grid["float_threshold"]       # NaN compares False
     grid["negative_float"] = grid["float_amount"] < 0
 
     grid = grid.sort_values(["store", "business_date"]).reset_index(drop=True)
@@ -178,7 +195,10 @@ def build_float_grid(sheet: pd.DataFrame, config_raw: dict) -> pd.DataFrame:
     for store, block in grid.groupby("store", sort=False):
         streak = 0
         streaks = []
-        for is_high in block["high_float"]:
+        for is_high, applies in zip(block["high_float"], block["float_applies"]):
+            if not applies:                      # no deposit, no float: skipped - the streak is neither extended nor reset
+                streaks.append(0)
+                continue
             streak = streak + 1 if is_high else 0
             streaks.append(streak)
         grid.loc[block.index, "days_held_high"] = streaks

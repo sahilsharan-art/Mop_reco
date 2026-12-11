@@ -73,7 +73,7 @@ describe("Float page", () => {
   const t = src("screens/FloatPage.tsx");
   it("remembers the view, the page and both open sections", () => {
     imports(t, ["useUiState", "useResetOnChange", "pickAllowed"]);
-    for (const k of ["float.view", "float.offset", "float.negOpen", "float.dqOpen", "float.seenFilter"]) key(t, k);
+    for (const k of ["float.view", "float.chunks", "float.negOpen", "float.dqOpen", "float.seenFilter"]) key(t, k);
     noLocal(t, "view");
     noLocal(t, "negOpen");
     noLocal(t, "dqOpen");
@@ -84,7 +84,7 @@ describe("Float page", () => {
     expect(floatPath(f)).toContain(`view=${FLOAT_DEFAULT_VIEW}`);
   });
   it("the page resets only on a change of the filter or the view", () => {
-    expect(t).toMatch(/useResetOnChange\(`\$\{filterKey\}\|\$\{view\}`, \(\) => setOffset\(0\), "float\.seenFilter"\)/);
+    expect(t).toMatch(/useResetOnChange\(`\$\{filterKey\}\|\$\{view\}`, \(\) => setChunks\(0\), "float\.seenFilter"\)/);
     expect(t).not.toMatch(/useEffect\(/);
   });
 });
@@ -94,7 +94,7 @@ describe("CMS page", () => {
   it("remembers the tab and validates it against the tab list", () => {
     imports(t, ["useUiState", "pickAllowed"]);
     key(t, "cms.tab");
-    expect(t).toMatch(/const CMS_TABS = \["deposit chain", "override history", "controls", "remarks"\]/);
+    expect(t).toMatch(/const CMS_TABS = \["by store", "date wise", "wide grid", "override history", "controls", "remarks"\]/);
     expect(t).toMatch(/useUiState<string>\("cms\.tab", CMS_TABS\[0\]\)/);
     expect(t).toMatch(/pickAllowed\(storedTab, CMS_TABS, CMS_TABS\[0\]\)/);
     expect(t).toContain("{CMS_TABS.map(");
@@ -144,22 +144,56 @@ describe("Refunds page", () => {
 describe("Summary tables", () => {
   const t = src("screens/SummaryTables.tsx");
   it("remembers the open dates, the open sections and the matched-bills page", () => {
-    imports(t, ["useUiState", "useUiSet", "useResetOnChange"]);
-    for (const k of ["summary.openDates", "summary.section.byDate", "summary.section.matched", "summary.section.dataNotes", "summary.matched.offset", "summary.seenFilter"]) key(t, k);
-    expect(t).toMatch(/useUiSet\("summary\.openDates"\)/);
+    imports(t, ["useUiState", "useResetOnChange"]);
+    for (const k of ["summary.section.matched", "summary.matched.offset", "summary.seenFilter"]) key(t, k);
     expect(t).toMatch(/useResetOnChange\(JSON\.stringify\(filter\), \(\) => setOffset\(0\), "summary\.seenFilter"\)/);
     expect(t).not.toMatch(/useState\(/);
   });
   it("each section's open state is kept under its key by the section itself, and read for the gated query under the same key", () => {
-    expect(t).toContain('stateKey="summary.section.byDate"');
     expect(t).toContain('stateKey="summary.section.matched"');
-    expect(t).toContain('stateKey="summary.section.dataNotes"');
-    expect(t).toMatch(/useUiState<boolean>\("summary\.section\.byDate", false\)/);
     expect(t).toMatch(/useUiState<boolean>\("summary\.section\.matched", false\)/);
-    expect(t).toMatch(/useUiState<boolean>\("summary\.section\.dataNotes", false\)/);
+    expect(t).not.toContain("dataNotes");   // the controls in full moved to Masters on 2026-12-05
+  });
+  it("the by-date sheet is no longer on Summary (it is on Cash Position)", () => {
+    expect(t).not.toContain("<ByDate");
+  });
+});
+
+describe("By-date sheet (on Cash Position)", () => {
+  const t = src("screens/ByDateSheet.tsx");
+  it("remembers the open dates and its section under cash.* keys", () => {
+    imports(t, ["useUiState", "useUiSet"]);
+    for (const k of ["cash.openDates", "cash.section.byDate"]) key(t, k);
+    expect(t).toMatch(/useUiSet\("cash\.openDates"\)/);
+    expect(t).toContain('stateKey="cash.section.byDate"');
+    expect(t).toMatch(/useUiState<boolean>\("cash\.section\.byDate", false\)/);
+    // the expanded-everything view is deliberately NOT remembered (reopening it would read the whole period again): its state is local
+    expect(t).toMatch(/const \[all, setAll\] = useState\(false\)/);
+  });
+  it("Expand all is one read of every store and a window of rows, not one request per date, and has no 31-date limit", () => {
+    expect(t).toContain("summaryByDateStoresPath(");
+    expect(t).not.toContain("EXPAND_ALL_LIMIT");
+    expect(t).toContain("const ROW_H = 48");
+    const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+    expect(css).toContain("tr.bda-row > td { height: 48px");
   });
   it("a remembered date that is not in the data renders nothing: rows are looked up in the set, never the other way round", () => {
     expect(t).toMatch(/const isOpen = openDates\.has\(d\)/);
+  });
+  it("is shown by the Cash screen", () => {
+    expect(src("Screen.tsx")).toContain('kind === "cash" ? <ByDate />');
+  });
+});
+
+describe("Data notes (on Masters)", () => {
+  const t = src("screens/DataNotes.tsx");
+  it("keeps its open state under its own key, read for the gated queries under the same key", () => {
+    expect(t).toContain('stateKey="masters.section.dataNotes"');
+    expect(t).toMatch(/useUiState<boolean>\("masters\.section\.dataNotes", false\)/);
+  });
+  it("is shown by the Masters page and no longer by Summary", () => {
+    expect(src("screens/MastersPage.tsx")).toContain("<DataNotes />");
+    expect(src("screens/SummaryTables.tsx")).not.toContain("<DataNotes");
   });
 });
 
@@ -226,5 +260,32 @@ describe("seeded defaults equal the prefetch assumptions", () => {
   it("the exceptions default sort and the float default view are what the builders fall back to", () => {
     expect(exceptionBillsPath(f)).toBe(exceptionBillsPath(f, { status: "", sort: EXCEPTIONS_DEFAULT_SORT, offset: 0 }));
     expect(floatPath(f)).toBe(floatPath(f, { view: FLOAT_DEFAULT_VIEW, offset: 0 }));
+  });
+});
+
+describe("Navigation order", () => {
+  it("CMS Review follows Float", () => {
+    const w = src("Workspace.tsx");
+    const labels = [...w.matchAll(/\{ to: "\/[a-z]+", label: "([^"]+)"/g)].map((m) => m[1]);
+    expect(labels.slice(0, 6)).toEqual(["Summary", "Store Task", "Cash Position", "Float", "CMS Review", "Exceptions"]);
+  });
+});
+
+describe("CMS deposit chain figures", () => {
+  it("are shown as full rupees, not as crores for one column and bare numbers for the rest", () => {
+    expect(src("screens/CmsPage.tsx")).toContain('rupees={tab === "wide grid"}');
+    const t = src("DataTable.tsx");
+    expect(t).toContain("rupees && typeof v === \"number\" ? fullRupees(v)");
+  });
+});
+
+describe("CMS Reco read down the page", () => {
+  it("opens on the by-store view, one row per store opening onto its dates, with the wide grid kept on its own tab", () => {
+    const page = src("screens/CmsPage.tsx");
+    expect(page).toContain("<CmsStoreView />");
+    const v = src("screens/CmsStoreView.tsx");
+    expect(v).toContain("/cms/stores?");
+    expect(v).toContain("/cms/store-days?");
+    expect(v).toContain("cms.stores.open");
   });
 });

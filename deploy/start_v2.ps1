@@ -30,6 +30,7 @@ foreach ($need in @($bun, $caddy, (Join-Path $front 'dist\server\server.js'))) {
 Set-AppEnvironment $s
 $env:MOP_V2_ORIGIN = $origin
 $env:MOP_V2_PORT = $port
+$env:MOP_V2_BIND = $(if ($s['V2_BIND']) { $s['V2_BIND'] } else { '' })     # 127.0.0.1 once the HTTPS site (deploy\mop.caddy) is live
 $env:PYTHONPATH = Join-Path $script:Root 'app'
 $env:PORT = '8093'
 $env:MOP_CADDY_DATA = Join-Path $script:Root 'tools\caddy\data'

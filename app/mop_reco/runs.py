@@ -22,7 +22,9 @@ import pandas as pd
 from . import ingest as ingest_mod
 from . import store_sheet_source
 from .config import Config
+from . import carry_forward
 from . import cms_blocks
+from . import r1_bill_txn as r1
 from . import gateway_agg
 from . import lifecycle
 from . import master_gaps
@@ -131,8 +133,12 @@ def _record_files(session, run_id: int, report):
 
 def run_reconciliation(config: Config, session, date_from=None, date_to=None,
                        triggered_by: str = None, source_file_paths: dict = None,
-                       use_stored_masters: dict = None) -> dict:
+                       use_stored_masters: dict = None, window_from=None) -> dict:
     """Ingest every available source, run R1, persist everything.
+
+    `window_from` (a date, or None for an ordinary full run): a WINDOW run (CLAUDE.md 6.59). Only bills dated on or after it are matched;
+    the rows of the earlier dates are carried forward from the latest completed run that covers them, so this run is still a whole-range run
+    to every page. The run records whether the sources changed under the carried dates; if they did, the earlier period needs a full run.
 
     `date_from` / `date_to` filter the RESULT to a business-date range; the
     linkage check in R1 still sees the whole loaded set first, because two
@@ -166,6 +172,22 @@ def run_reconciliation(config: Config, session, date_from=None, date_to=None,
                if existing.heartbeat_at else None)
         stalled = age is None or age >= STALE_RUN_SECONDS
         raise RunAlreadyInProgress(existing.id, age, stalled=stalled)
+
+    def _as_date(value):
+        if value is None:
+            return None
+        return value if isinstance(value, date) else date.fromisoformat(str(value))
+
+    d_from, d_to = _as_date(date_from), _as_date(date_to)
+    window_from = _as_date(window_from)
+    base_run = None
+    if window_from is not None:
+        if d_from is None or d_to is None:
+            raise carry_forward.WindowRunError("A window run needs the whole period's start and end dates.")
+        if window_from <= d_from:
+            window_from = None            # the window covers the whole range: an ordinary full run
+        else:
+            base_run = carry_forward.find_base_run(session, d_from, window_from)     # raises, naming what to do, before a Run row exists
 
     started = datetime.now()
     run = Run(
@@ -252,12 +274,6 @@ def run_reconciliation(config: Config, session, date_from=None, date_to=None,
         axis_last = max((str(k) for k in axis_wh), default=None)
         parked_parts = []
 
-        def _as_date(value):
-            if value is None:
-                return None
-            return value if isinstance(value, date) else date.fromisoformat(str(value))
-
-        d_from, d_to = _as_date(date_from), _as_date(date_to)
         persist_secs = 0.0
         mode_secs = 0.0
         unmatched_in_range = []
@@ -268,6 +284,25 @@ def run_reconciliation(config: Config, session, date_from=None, date_to=None,
         persisted_at = datetime.now()
         store_sheet_source.digital_mode_begin(session, run.id)
         session.commit()
+
+        carried_dates: list = []
+        window_report = None
+        if base_run is not None:
+            with _stage(session, run, timings, "carry_forward"):
+                copied = carry_forward.copy_earlier_rows(session, base_run.id, run.id, d_from, window_from)
+                carried_dates = sorted(d for (d,) in session.query(R1BillLine.business_date).filter(
+                    R1BillLine.run_id == run.id, R1BillLine.business_date < window_from.isoformat()).distinct())
+                pk_rows = session.query(ParkedBillLine.business_date, ParkedBillLine.store, ParkedBillLine.bill_no,
+                                        ParkedBillLine.mop, ParkedBillLine.amount).filter(
+                    ParkedBillLine.run_id == run.id, ParkedBillLine.business_date < window_from.isoformat()).all()
+                if pk_rows:
+                    parked_parts.append(pd.DataFrame(pk_rows, columns=["business_date", "store", "bill_no", "mop", "amount"]))
+                window_report = {"window_from": window_from.isoformat(), "base_run": base_run.id,
+                                 "carried_dates": len(carried_dates), "copied": copied}
+            earlier_bill_files = {d: pth for d, pth in bill_files.items() if d < window_from.isoformat()}
+            bill_files = {d: pth for d, pth in bill_files.items() if d >= window_from.isoformat()}
+            logger.info(f"run {run.id}: WINDOW run from {window_from} (base run {base_run.id}); "
+                        f"{len(carried_dates)} earlier date(s) carried forward, {len(bill_files)} date(s) matched")
 
         def _on_day(day_str, day_frame):
             """Called by the chunked matcher, oldest date first, with ONE date's
@@ -297,8 +332,10 @@ def run_reconciliation(config: Config, session, date_from=None, date_to=None,
             dates_in_range.append(day_str)
 
         with _stage(session, run, timings, "r1_match"):
-            result = run_r1_chunked(bill_files, pool_files, on_day=_on_day,
-                                    on_progress=_progress)
+            result = run_r1_chunked(
+                bill_files, pool_files, on_day=_on_day, on_progress=_progress,
+                carried=(carry_forward.carried_lines(session, base_run.id, d_from, window_from)
+                         if base_run is not None else None))
         # Persistence happens inside the matcher's per-date loop; report it as
         # its own stage so the stage table stays comparable with earlier runs.
         timings["r1_match"] = round(timings["r1_match"] - persist_secs - mode_secs, 2)
@@ -319,9 +356,22 @@ def run_reconciliation(config: Config, session, date_from=None, date_to=None,
         with _stage(session, run, timings, "persist_txn_day_agg"):
             txn_agg_rows = _persist_txn_day_agg(session, run.id, result.txn_agg)
 
+        if base_run is not None:
+            with _stage(session, run, timings, "check_earlier_period"):
+                ta = result.txn_agg
+                pool_totals = ([] if ta is None or len(ta) == 0 else
+                               list(zip(ta["business_date"].astype(str), ta["store"], ta["gateway"], ta["total_n"], ta["total_v"])))
+                window_report["earlier_period"] = carry_forward.check_earlier_period(
+                    session, base_run.id, run.id, window_from, d_from, earlier_bill_files, pool_totals, r1.DIGITAL_CLASSES)
+                window_report["carried_marked"] = result.carried_marked
+            changed = window_report["earlier_period"]["changed_dates"]
+            if changed:
+                logger.warning(f"run {run.id}: the sources changed under {len(changed)} carried-forward date(s) "
+                               f"({changed[:5]}...) - the earlier period needs a FULL run")
+
         bill_lines = (pd.concat(unmatched_in_range, ignore_index=True)
                       if unmatched_in_range else pd.DataFrame({"matched": pd.Series(dtype=bool)}))
-        has_lines = bool(dates_in_range)
+        has_lines = bool(dates_in_range or carried_dates)
 
         # Every date in the REQUESTED range that produced zero bills is
         # named explicitly (2026-09-24) - "nothing there" and "not loaded"
@@ -330,7 +380,7 @@ def run_reconciliation(config: Config, session, date_from=None, date_to=None,
         # zero. A gap here is not necessarily wrong (a store network can
         # genuinely have no digital bills some day), but it must never be
         # silent.
-        dates_with_bills = set(dates_in_range)
+        dates_with_bills = set(dates_in_range) | set(carried_dates)
         no_data_dates = []
         if date_from is not None and date_to is not None:
             no_data_dates = sorted(
@@ -418,7 +468,9 @@ def run_reconciliation(config: Config, session, date_from=None, date_to=None,
 
         with _stage(session, run, timings, "exception_register"):
             exceptions = build_r1_exceptions(bill_lines, result)
-            sync_result = sync_exceptions(session, run.id, exceptions)
+            sync_result = sync_exceptions(
+                session, run.id, exceptions,
+                protect_bills_before=window_from.isoformat() if window_from is not None else None)
 
         # The manual overlay is re-checked against the fresh run, never
         # discarded by it (rule 2). Three outcomes, all reported: redundant
@@ -514,13 +566,17 @@ def run_reconciliation(config: Config, session, date_from=None, date_to=None,
             if axis_last and axis_last < max(dates_in_range):
                 missing_input["axis"] = {"no_data_after": axis_last, "through": max(dates_in_range)}
 
+        r1_summary = dict(result.summary)
+        if base_run is not None:
+            r1_summary.update(carry_forward.whole_range_r1_summary(session, run.id))     # the line figures cover the carried dates too
         run.finished_at = datetime.now()
         run.status = "completed"
         run.notes = json.dumps({
+            "window": window_report,
             "missing_input": missing_input,
             "source_completeness": (bills_report.breakdown or {}).get("completeness"),
             "awaiting_source": parked_report,
-            "r1": result.summary,
+            "r1": r1_summary,
             "unmapped_outside_range": outside_range,
             "master_gaps": gaps_report,
             "cms_slips": cms_report,
@@ -546,7 +602,7 @@ def run_reconciliation(config: Config, session, date_from=None, date_to=None,
         return {
             "run_id": run.id,
             "elapsed_seconds": elapsed,
-            "r1": result.summary,
+            "r1": r1_summary,
             "exceptions": sync_result,
             "manual_overlay": manual_result,
             "timings": timings,

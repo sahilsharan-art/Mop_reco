@@ -46,19 +46,27 @@ export function StoreTasksCard() {
             const r = byType.get(type);
             return (
               <div className={`task-tile task-tile-${tone}`} key={type}>
-                <span className="task-tile-label">
-                  <Icon size={20} aria-hidden />
-                  {label}
-                </span>
-                <strong className="task-tile-count">{n0(r?.stores)}</strong>
-                <small className="task-tile-sub">{Number(r?.stores) === 1 ? "Store" : "Stores"}</small>
-                <b className="task-tile-tasks">{n0(r?.tasks)}</b>
-                <small className="task-tile-sub">Live Tasks</small>
-                <b className="task-tile-value">{money(r?.amount ?? 0)}</b>
-                <small className="task-tile-sub">Value</small>
-                <Link to="/tasks" className="task-tile-view">
-                  View <ArrowRight size={15} aria-hidden />
-                </Link>
+                <div className="task-tile-head">
+                  <span className="task-tile-label">
+                    <Icon size={18} aria-hidden />
+                    {label}
+                  </span>
+                  <Link to="/tasks" className="task-tile-view" aria-label={`View ${label} tasks`} title={`View ${label} tasks`}>
+                    <ArrowRight size={14} aria-hidden />
+                  </Link>
+                </div>
+                <div className="task-tile-main">
+                  <strong className="task-tile-count">{n0(r?.stores)}</strong>
+                  <small className="task-tile-sub">{Number(r?.stores) === 1 ? "Store" : "Stores"}</small>
+                </div>
+                <div className="task-tile-stat">
+                  <b className="task-tile-tasks">{n0(r?.tasks)}</b>
+                  <small className="task-tile-sub">Live Tasks</small>
+                </div>
+                <div className="task-tile-stat">
+                  <b className="task-tile-value">{money(r?.amount ?? 0)}</b>
+                  <small className="task-tile-sub">Value</small>
+                </div>
               </div>
             );
           })}

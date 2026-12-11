@@ -12,6 +12,8 @@ import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import json
+
 import pandas as pd
 import pytest
 
@@ -258,13 +260,61 @@ def test_cms_not_done_clears_when_a_credited_deposit_appears_later(session):
     assert t.status == stt.CLOSED and t.closed_by == stt.RESOLVED_BY_DATA
 
 
-def test_cms_deposit_not_credited_past_its_due_date(session):
+def test_a_deposit_the_bank_has_not_credited_is_not_a_store_task(session):
+    # 2026-12-07, on instruction: chasing the bank for a credit is Head Office's own job, so it is never a task for the store
     sday(session, "ABD", "2026-08-03", sale=0, deposit=40000, received=0)
     sday(session, "ABD", "2026-08-04")
     sday(session, "ABD", "2026-08-05")
-    [c] = stt.generate(session, 1, CFG)[stt.CMS_NOT_DONE].active
-    assert (c.business_date, c.amount) == ("2026-08-03", 40000.0)
-    assert c.detail["reasons"][0]["kind"] == "not_credited"
+    assert stt.generate(session, 1, CFG)[stt.CMS_NOT_DONE].active == []
+
+
+def test_a_store_day_with_both_facts_keeps_only_the_no_deposit_part(session):
+    # 03 Aug: a cash sale and NO deposit by the next banking day (the store's job); 05 Aug: a deposit the bank never credited (not the store's job)
+    sday(session, "ABD", "2026-08-03", sale=50000)
+    sday(session, "ABD", "2026-08-04")
+    sday(session, "ABD", "2026-08-05", deposit=30000, received=0)
+    sday(session, "ABD", "2026-08-06")
+    sday(session, "ABD", "2026-08-07")
+    active = stt.generate(session, 1, CFG)[stt.CMS_NOT_DONE].active
+    assert [(c.business_date, c.amount) for c in active] == [("2026-08-03", 50000.0)]
+    assert [r["kind"] for c in active for r in c.detail["reasons"]] == ["no_deposit"]
+    assert "not credited" not in stt.detail_text(stt.CMS_NOT_DONE, None, None, active[0].detail)
+
+
+def test_an_existing_not_credited_task_closes_with_its_true_reason_and_keeps_its_history(session):
+    sday(session, "ABD", "2026-08-03", sale=0, deposit=40000, received=0)
+    sday(session, "ABD", "2026-08-04")
+    sday(session, "ABD", "2026-08-05")
+    old = stt.StoreTask(task_key="cms_not_done:ABD|2026-08-03", generation=1, task_type=stt.CMS_NOT_DONE, store="ABD", business_date="2026-08-03",
+                        amount=40000.0, raised_on="2026-10-01", due_by="2026-10-06", status=stt.OPEN, first_seen_run_id=1, last_seen_run_id=1,
+                        detail=json.dumps({"reasons": [{"kind": "not_credited", "deposit": 40000.0, "outstanding": 40000.0,
+                                                        "credit_due": "2026-08-04", "days_outstanding": 1}], "days_outstanding": 1}))
+    session.add(old)
+    session.commit()
+    stt.add_remark(session, old.id, "store says it banked on the 3rd", "HO")
+    stt.sync_tasks(session, 1, TODAY, CFG)
+    t = session.get(stt.StoreTask, old.id)
+    assert t.status == stt.CLOSED and "Head Office" in t.close_reason and "bank" in t.close_reason
+    assert t.close_reason != "deposit made and credited"
+    assert not stt.history(session, old.id).empty                      # the remark and the events are kept (rule 4)
+
+
+def test_no_deposit_logic_still_works_when_the_cms_file_has_missing_days(session, monkeypatch):
+    # a day with no CMS data is missing input, not a zero-credit day: a later deposit whose credit window runs into it is given the benefit
+    # (it counts as credited) and so clears an earlier no-deposit day; without the missing day the same data keeps the task.
+    # (This path calls the helper that sits beside the no-deposit loop.)
+    def world():
+        sday(session, "ABD", "2026-08-03", sale=50000)           # Mon sale, due Tue, no deposit -> a task
+        sday(session, "ABD", "2026-08-04")
+        sday(session, "ABD", "2026-08-05")
+        sday(session, "ABD", "2026-08-06", deposit=50000, received=0)   # banked, the bank's credit not yet seen
+        sday(session, "ABD", "2026-08-07")
+    world()
+    gen = stt.generate(session, 1, CFG)[stt.CMS_NOT_DONE]
+    assert [c.business_date for c in gen.active] == ["2026-08-03"] and gen.cleared_n == 0
+    monkeypatch.setattr(stt, "cms_absent_dates", lambda last: {date(2026, 8, 7)})
+    gen = stt.generate(session, 1, CFG)[stt.CMS_NOT_DONE]
+    assert gen.active == [] and gen.cleared_n == 1
 
 
 def test_cms_deposit_still_in_transit_is_not_a_task(session):

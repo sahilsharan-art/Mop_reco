@@ -11,8 +11,8 @@ from fastapi import Depends, HTTPException, Request, UploadFile, File, Form, Res
 from api_v2_cache import cached_read
 from pydantic import BaseModel, Field
 from typing import Literal
-from mop_reco import manual_match as mm, refunds, cms_blocks as cms, masters_db as masters, store_scope
-from mop_reco import queries as queries, runs, run_coverage as coverage, masters as master_files
+from mop_reco import manual_match as mm, refunds, cms_blocks as cms, cms_long, masters_db as masters, store_scope
+from mop_reco import queries as queries, runs, run_coverage as coverage, masters as master_files, carry_forward
 from mop_reco.db import ManualMatch, ManualMatchEvent, Run, AppSetting, CmsOverride
 
 class Confirm(BaseModel):
@@ -60,6 +60,7 @@ class RunInput(BaseModel):
     confirmed: bool = False
     allow_incomplete_range: bool = False
     use_stored_masters: dict[str,str] = Field(default_factory=dict)
+    window_days: int | None = None   # a WINDOW run (CLAUDE.md 6.59): match only the last N days, carry the earlier period forward; None = the full period
 
 class SnapshotInput(Confirm):
     snapshot: dict
@@ -287,6 +288,60 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
             for frame,column in [(blocks,'STORE NAME'),(history,'store')]:
                 if not frame.empty and column in frame:frame.drop(frame[~store_scope.mask(frame[column],p[3])].index,inplace=True)
         return clean({'rows':blocks,'overrides':history,'controls':cms.block_controls(effective,str(p[1]),str(p[2]))})
+    def _effective_cms(s,p):
+        model=cms_model(s,p[0].id);return cms.apply_overrides(model,cms.active_overrides(s))
+    @app.get(prefix+'/cms/stores')
+    def cms_stores(request:Request,p=Depends(period),u=Depends(signed_in),s=Depends(db)):
+        """The CMS chain read down the page: one row per store for the window (opening of the first block, flows added up, closing of the last block, and a
+        check that it adds up). The same effective model as the wide grid."""
+        def compute():
+            frame=cms_long.store_summary(_effective_cms(s,p),str(p[1]),str(p[2]))
+            if p[3] and not frame.empty:frame=frame[store_scope.mask(frame['store'],p[3])].reset_index(drop=True)
+            return clean({'rows':frame,'total':cms_long.total_row(frame),'columns':cms_long.COLUMNS})
+        return cached_read(response_cache,data_version,request,s,'cms/stores',compute,run_id=p[0].id)
+    @app.get(prefix+'/cms/store-days')
+    def cms_store_days(store:str,request:Request,p=Depends(period),u=Depends(signed_in),s=Depends(db)):
+        """One store's blocks, one row per date, oldest first (days with nothing at all are counted, not listed)."""
+        if p[3] and not store_scope.contains(p[3],store):raise HTTPException(422,'That store is outside the selected region / cluster / store.')
+        def compute():
+            model=_effective_cms(s,p)
+            if store not in model.stores:raise HTTPException(422,'Choose a store present in this run.')
+            frame=cms_long.store_days(model,store,str(p[1]),str(p[2]))
+            return clean({'rows':frame,'quiet_days':frame.attrs.get('quiet_days',0),'store':store})
+        return cached_read(response_cache,data_version,request,s,'cms/store-days',compute,run_id=p[0].id,store_key=store)
+    @app.get(prefix+'/cms/day')
+    def cms_day(request:Request,day:str|None=None,p=Depends(period),u=Depends(signed_in),s=Depends(db)):
+        """One DEPOSIT date across every store: Opening, Deposit, CMS (same day), CMS (next day), Closing - the same effective chain as the wide grid and the
+        by-store table, read for a single block. `day` defaults to the period's last date; a date outside the period is refused (never snapped to another)."""
+        def compute():
+            model=_effective_cms(s,p);a,b=model.window(str(p[1]),str(p[2]));dates=model.dates[a:b]
+            if not dates:raise HTTPException(409,'No CMS dates fall inside this period.')
+            chosen=day or dates[-1]
+            if chosen not in dates:raise HTTPException(422,f'Choose a deposit date from {dates[0]} to {dates[-1]}.')
+            frame=cms_long.store_summary(model,chosen,chosen)
+            if p[3] and not frame.empty:frame=frame[store_scope.mask(frame['store'],p[3])].reset_index(drop=True)
+            return clean({'rows':frame,'total':cms_long.total_row(frame),'columns':cms_long.COLUMNS,'day':chosen,'first':dates[0],'last':dates[-1]})
+        return cached_read(response_cache,data_version,request,s,'cms/day',compute,run_id=p[0].id)
+    @app.get(prefix+'/cms/export')
+    def cms_export(p=Depends(period),u=Depends(signed_in),s=Depends(db)):
+        """The CMS Reco workbook for the period: the operator's own wide layout with live formulas (cms_blocks_export), built from the same inputs the
+        Streamlit page's "Build the Excel workbook" uses - the effective chain (overrides applied), the month remarks, credited-later, unresolved
+        pickups, excluded types, the controls and the deposit tie. It covers EVERY store (the ties and controls are for the whole chain), so a
+        region / cluster / store filter does not narrow it. Exact rupees, ids as text."""
+        from mop_reco import cms_blocks_export as cbx
+        run=p[0];model=_effective_cms(s,p);slips,deposits=cms.load(s,run.id);first,last=cms.run_range(s,run.id)
+        d0=max(str(p[1]),first);d1=min(str(p[2]),last)
+        if d0>d1:raise HTTPException(409,'The selected dates are outside this run.')
+        def bounds(month):
+            days=[d for d in model.dates if d.startswith(month) and d0<=d<=d1];return days[0],days[-1]
+        remarks={}
+        for month in sorted({d[:7] for d in model.dates if d0<=d<=d1}):
+            lo,hi=bounds(month);remarks[(lo,hi)]={store:vals[0] for store,vals in cms.remarks_for(s,lo,hi).items()}
+        data=cbx.build_workbook(model,d0,d1,remarks,cms.credited_later(slips,d0,d1),cms.unresolved_rows(slips,d0,d1),cms.excluded_types(slips,d0,d1),
+                                cms.block_controls(model,d0,d1)+[cms.deposit_tie(s,run.id,deposits,d0,d1)],cms.store_differences(slips,deposits,d0,d1),
+                                {'run_id':run.id,'run_ts':run.started_at,'opening_note':f"Opening CMS outstanding assumed zero at {date.fromisoformat(first):%d/%m/%Y} unless configured."},
+                                overrides=cms.all_overrides(s))
+        return Response(data,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':f'attachment; filename="CMS_Reco_{d0}_{d1}.xlsx"'})
     @app.get(prefix+'/cms/remarks')
     def cms_remarks(p=Depends(period),u=Depends(signed_in),s=Depends(db)):
         rows=[{'store':store,'remark':vals[0],'remark_by':vals[1],'remark_at':vals[2]} for store,vals in cms.remarks_for(s,str(p[1]),str(p[2])).items() if not p[3] or store_scope.contains(p[3],store)]
@@ -386,11 +441,21 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
             LOG.exception('Master import failed after potentially committed versions')
             raise HTTPException(500,'Import failed; some historical versions may have been saved. Inspect masters and revalidate before retrying.')
         return {'ok':True,'report':report}
+    def window_plan(s,data):
+        """What a window run would do for this request: the first matched date and the run the earlier period is carried from, or why it cannot."""
+        if not data.window_days:return None
+        start=carry_forward.window_start(data.date_from,data.date_to,data.window_days)
+        if start is None:return {'window_from':None,'note':'The window covers the whole period, so this is an ordinary full run.'}
+        try:base=carry_forward.find_base_run(s,data.date_from,start)
+        except carry_forward.WindowRunError as exc:return {'window_from':start.isoformat(),'error':str(exc)}
+        return {'window_from':start.isoformat(),'base_run':base.id,'carried_days':(start-data.date_from).days,'matched_days':(data.date_to-start).days+1}
     def preflight(s,data):
         if data.date_from>data.date_to:raise HTTPException(422,'Start date must precede end date.')
-        dates=coverage.all_source_dates(cfg());problems=coverage.range_problems(dates,data.date_from,data.date_to)
+        dates=coverage.all_source_dates(cfg())
+        win=carry_forward.window_start(data.date_from,data.date_to,data.window_days) if data.window_days else None
+        problems=coverage.range_problems(dates,win or data.date_from,data.date_to)      # a window run only needs the window's sources
         checks=master_files.preflight_masters(cfg(),s,raise_on_failure=False)
-        return {'warnings':[coverage.range_warning(*p) for p in problems],'axis_note':coverage.axis_parking_note(dates,data.date_from,data.date_to),'masters':clean([{'master':c.master,'problems':c.problems,'stored_available':masters.current_version(s,c.master) is not None} for c in checks if c.problems])}
+        return {'warnings':[coverage.range_warning(*p) for p in problems],'axis_note':coverage.axis_parking_note(dates,win or data.date_from,data.date_to),'masters':clean([{'master':c.master,'problems':c.problems,'stored_available':masters.current_version(s,c.master) is not None} for c in checks if c.problems]),'window':window_plan(s,data)}
     @app.get(prefix+'/runs')
     def run_history(u=Depends(signed_in),s=Depends(db)):
         # Older snapshots can store one business date, whereas legacy run_history expects a pair.
@@ -404,8 +469,8 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
             age=(now-row.heartbeat_at).total_seconds() if row.heartbeat_at else None
             stalled=row.status=='running' and (age is None or age>runs.STALE_RUN_SECONDS)
             r1=notes.get('r1') or {}
-            records.append({'run':row.id,'started':row.started_at,'range':f'{dates[0] if dates else "—"} .. {dates[-1] if dates else "—"}','status':'stalled' if stalled else row.status,'current_stage':row.current_stage,'progress_detail':row.progress_detail,'heartbeat_age_s':age,'failure_reason':notes.get('failure_reason'),'duration_s':((row.finished_at-row.started_at).total_seconds() if row.finished_at else (now-row.started_at).total_seconds() if row.status=='running' else None),'bill_lines':r1.get('digital_bill_lines'),'matched':r1.get('matched_total'),'by':row.triggered_by})
-        return {'rows':clean(records),'starting':run_lock.locked()}
+            records.append({'run':row.id,'started':row.started_at,'range':f'{dates[0] if dates else "—"} .. {dates[-1] if dates else "—"}'+(f' (window from {notes["window"]["window_from"]}, earlier carried from run {notes["window"]["base_run"]})' if isinstance(notes.get('window'),dict) else ''),'earlier_changed':len(((notes.get('window') or {}).get('earlier_period') or {}).get('changed_dates') or []),'status':'stalled' if stalled else row.status,'current_stage':row.current_stage,'progress_detail':row.progress_detail,'heartbeat_age_s':age,'failure_reason':notes.get('failure_reason'),'duration_s':((row.finished_at-row.started_at).total_seconds() if row.finished_at else (now-row.started_at).total_seconds() if row.status=='running' else None),'bill_lines':r1.get('digital_bill_lines'),'matched':r1.get('matched_total'),'by':row.triggered_by})
+        return {'rows':clean(records),'starting':run_lock.locked(),'window_days':int((cfg().raw or {}).get('run_window_days') or 0) or None}
     @app.post(prefix+'/runs/preflight')
     def run_preflight(data:RunInput,u=Depends(signed_in),s=Depends(db)):
         return preflight(s,data)
@@ -429,10 +494,15 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
             if not m['stored_available'] or not data.use_stored_masters.get(m['master'],'').strip():raise HTTPException(422,f"Resolve master {m['master']} or explicitly authorize its stored version with a reason.")
         if not run_lock.acquire(blocking=False):raise HTTPException(409,'A run is already starting in this API process.')
         if s.query(Run.id).filter_by(status='running').first():run_lock.release();raise HTTPException(409,'A running or stalled run already exists; nothing has been queued.')
+        window_from=None
+        if data.window_days:
+            plan=window_plan(s,data)
+            if plan and plan.get('error'):run_lock.release();raise HTTPException(422,plan['error'])
+            window_from=carry_forward.window_start(data.date_from,data.date_to,data.window_days)
         actor=u.display_name
         def work():
             session=factory()
-            try:runs.run_reconciliation(cfg(),session,data.date_from,data.date_to,triggered_by=actor,use_stored_masters=data.use_stored_masters or None)
+            try:runs.run_reconciliation(cfg(),session,data.date_from,data.date_to,triggered_by=actor,use_stored_masters=data.use_stored_masters or None,window_from=window_from)
             except Exception:LOG.exception('Reconciliation worker failed; inspect persisted run history')
             finally:session.close();run_lock.release()
         threading.Thread(target=work,daemon=False,name='mop-reconciliation').start()

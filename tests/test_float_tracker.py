@@ -235,13 +235,13 @@ def test_negative_float_rows_handles_an_empty_grid():
 def test_days_held_high_streaks_and_resets_per_store():
     config = {"float_tracker": {"float_threshold": 10_000}}
     sheet = sheet_rows([
-        float_row("2026-07-20", "ABD", 60_000, 0),   # float 60,000 — high, day 1
-        float_row("2026-07-21", "ABD", 70_000, 0),   # high, day 2
-        float_row("2026-07-22", "ABD", 5_000, 0),    # float 5,000 — drops, resets
-        float_row("2026-07-23", "ABD", 55_000, 0),   # high again — day 1
+        float_row("2026-07-20", "ABD", 60_000, 1),   # float 60,000 — high, day 1
+        float_row("2026-07-21", "ABD", 70_000, 1),   # high, day 2
+        float_row("2026-07-22", "ABD", 5_000, 1),    # float 5,000 — drops, resets
+        float_row("2026-07-23", "ABD", 55_000, 1),   # high again — day 1
         # A different store's streak must not leak into ABD's.
-        float_row("2026-07-20", "KGN", 90_000, 0),   # high, day 1
-        float_row("2026-07-21", "KGN", 91_000, 0),   # high, day 2
+        float_row("2026-07-20", "KGN", 90_000, 1),   # high, day 1
+        float_row("2026-07-21", "KGN", 91_000, 1),   # high, day 2
     ])
     grid = ft.build_float_grid(sheet, config).set_index(["store", "business_date"])
     assert grid.loc[("ABD", "2026-07-20"), "days_held_high"] == 1
@@ -361,8 +361,8 @@ def test_with_remarks_is_blank_with_no_recorded_and_no_auto_remark():
 def high_float_grid():
     config = {"float_tracker": {"float_threshold": 10_000}}
     sheet = sheet_rows([
-        float_row("2026-07-20", "ABD", 60_000, 0),   # float 60,000 — high
-        float_row("2026-07-20", "KGN", 5_000, 0),    # float 5,000 — not high
+        float_row("2026-07-20", "ABD", 60_000, 1),   # deposit of Rs 1 made: float 59,999 — high (a day with no deposit has no float at all)
+        float_row("2026-07-20", "KGN", 5_000, 1),    # deposit made: float 4,999 — not high
     ])
     return ft.build_float_grid(sheet, config)
 
@@ -438,3 +438,59 @@ def test_50000_appears_nowhere_in_float_tracker_source():
     assert "50000" not in source
     assert "50_000" not in source
     assert "50,000" not in source
+
+
+# ---------------------------------------------------------------------------
+# Float is calculated only on a day the store made a cash deposit (2026-12-07)
+# ---------------------------------------------------------------------------
+# "Float means: after the deposit, how much does the store hold. If the CMS was not done there is no deposit, so opening + today's sale = closing
+# and the store simply carries two days' funds - no float to calculate."
+
+CONFIG_10K = {"float_tracker": {"float_threshold": 10_000}}
+
+
+def test_the_operators_example_opening_100_deposit_90_is_a_float_of_10():
+    grid = ft.build_float_grid(sheet_rows([float_row("2026-07-20", "ABD", 100, 90)]), {})
+    row = grid.iloc[0]
+    assert row["float_applies"] and row["float_amount"] == 10
+
+
+def test_a_day_with_no_deposit_has_no_float_and_is_never_high_or_negative():
+    sheet = sheet_rows([float_row("2026-07-20", "ABD", 60_000, 0)])        # opening 60,000, nothing banked
+    row = ft.build_float_grid(sheet, CONFIG_10K).iloc[0]
+    assert not row["float_applies"]
+    assert pd.isna(row["float_amount"])
+    assert not row["high_float"] and not row["negative_float"]
+    assert row["days_held_high"] == 0
+    assert row["opening_balance"] == 60_000 and row["closing_balance"] == 999_999   # the cash book columns are untouched
+
+
+def test_a_no_deposit_day_is_skipped_by_the_streak_it_neither_extends_nor_resets_it():
+    sheet = sheet_rows([
+        float_row("2026-07-20", "ABD", 60_000, 1),     # deposit made, float high  - day 1
+        float_row("2026-07-21", "ABD", 70_000, 0),     # CMS not done: no float, streak untouched
+        float_row("2026-07-22", "ABD", 80_000, 1),     # deposit made, high again - day 2 (not 3, not 1)
+        float_row("2026-07-23", "ABD", 90_000, 0),     # not done again
+        float_row("2026-07-24", "ABD", 5_000, 1),      # deposit made, float low: resets
+    ])
+    grid = ft.build_float_grid(sheet, CONFIG_10K).set_index("business_date")
+    assert [int(grid.loc[d, "days_held_high"]) for d in ["2026-07-20", "2026-07-21", "2026-07-22", "2026-07-23", "2026-07-24"]] == [1, 0, 2, 0, 0]
+    assert [bool(grid.loc[d, "high_float"]) for d in ["2026-07-20", "2026-07-21", "2026-07-22", "2026-07-23", "2026-07-24"]] == [True, False, True, False, False]
+
+
+def test_a_negative_float_on_a_deposit_day_is_still_listed_and_a_no_deposit_day_is_not():
+    sheet = sheet_rows([
+        float_row("2026-07-20", "ABD", 10_000, 25_000),   # catch-up deposit larger than the opening: float -15,000, still shown
+        float_row("2026-07-21", "ABD", 4_000, 0),         # no deposit: not a negative float, just no float
+    ])
+    grid = ft.build_float_grid(sheet, CONFIG_10K)
+    neg = ft.negative_float_rows(grid)
+    assert list(neg["business_date"]) == ["2026-07-20"] and neg.iloc[0]["float_amount"] == -15_000
+
+
+def test_a_no_deposit_day_cannot_be_given_a_high_float_remark_by_upload():
+    grid = ft.build_float_grid(sheet_rows([float_row("2026-07-20", "ABD", 60_000, 0)]), CONFIG_10K)
+    grid = ft.with_remarks(grid, {})
+    upload = pd.DataFrame([{"store": "ABD", "business_date": "2026-07-20", "remark": "kept for two days"}])
+    preview = ft.preview_upload(upload, grid)
+    assert not preview.accepted and len(preview.rejected) == 1

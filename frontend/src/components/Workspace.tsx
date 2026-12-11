@@ -28,6 +28,7 @@ import {
   GitCompareArrows,
   Play,
   KeyRound,
+  ShoppingCart,
 } from "lucide-react";
 import { bootstrapQuery, noticesQuery, api, apiQuery, type Filter, type Bootstrap, type Notice } from "../lib/api";
 import { exceptionStripPath } from "../lib/paths";
@@ -38,6 +39,7 @@ import { useDataVersionWatcher } from "../lib/dataVersion";
 import { clearPersistedCache } from "../lib/queryPersist";
 import { clearUiState, useScrollMemory, useUiState } from "../lib/uiState";
 import { uiStore } from "../lib/uiStateStore";
+import { monthOptions, monthRange, selectedMonth } from "../lib/monthFilter";
 import { expandFilter, hydrateFilter, sameFilter, toStored, type StoredFilter } from "../lib/workspaceFilter";
 import { prefetchScreen, resumePrefetch, scheduleIdlePrefetch, screenKeyForPath, suspendPrefetch } from "../lib/prefetch";
 import { DrillProvider } from "./Drill";
@@ -51,12 +53,12 @@ const nav = [
   { to: "/tasks", label: "Store Task", icon: ListChecks },
   { to: "/cash", label: "Cash Position", icon: Wallet },
   { to: "/float", label: "Float", icon: Landmark },
+  { to: "/cms", label: "CMS Review", icon: GitCompareArrows },
   { to: "/exceptions", label: "Exceptions", icon: TriangleAlert },
   { to: "/uploads", label: "Upload", icon: Upload },
   { to: "/masters", label: "Masters", icon: Database },
   { to: "/matching", label: "Matching", icon: Link2 },
   { to: "/refunds", label: "Refunds", icon: RotateCcw },
-  { to: "/cms", label: "CMS Review", icon: GitCompareArrows },
   { to: "/runs", label: "Runs", icon: Play },
   { to: "/users", label: "Users", icon: Users },
 ] as const;
@@ -203,6 +205,9 @@ export function Workspace() {
     <Context.Provider value={{ filter, bootstrap }}>
       <div className="app">
         <header className="brand-bar">
+          <span className="brand-cart" aria-hidden="true">
+            <ShoppingCart size={16} strokeWidth={2} />
+          </span>
           <div className="identity">
             <div className="brand-mark">CK</div>
             <div>
@@ -213,7 +218,7 @@ export function Workspace() {
           <div className="account">
             <span className="account-name">{bootstrap.user.display_name}</span>
             <Pill>
-              {bootstrap.user.role === "admin" ? "Administrator" : "Operator"}
+              {bootstrap.user.role === "admin" ? "Administrator" : bootstrap.user.role === "viewer" ? "Viewer" : "Operator"}
             </Pill>
             <Button
               variant="icon"
@@ -236,7 +241,7 @@ export function Workspace() {
         </header>
         <nav className="main-nav" aria-label="Main navigation">
           {nav
-            .filter((x) => x.to !== "/users" || bootstrap.user.role === "admin")
+            .filter((x) => (bootstrap.user.screens ? bootstrap.user.screens.includes(x.to.slice(1)) : x.to !== "/users" || bootstrap.user.role === "admin"))
             .map((x) => (
               <Link
                 key={x.to}
@@ -308,6 +313,33 @@ export function Workspace() {
                 <option value="">All stores</option>
                 {storeChoices.map((s) => (
                   <option key={s}>{s}</option>
+                ))}
+              </select>
+            </label>
+            <label className="filter-card">
+              <span>
+                <CalendarDays size={13} /> Month
+              </span>
+              <select
+                aria-label="Month filter"
+                value={selectedMonth(draft.date_from, draft.date_to, bootstrap.date_from, bootstrap.date_to)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v === "custom") return;
+                  const r = v ? monthRange(v, bootstrap.date_from, bootstrap.date_to) : { date_from: bootstrap.date_from, date_to: bootstrap.date_to };
+                  if (r) setDraft({ ...draft, ...r });
+                }}
+              >
+                <option value="">All months</option>
+                {selectedMonth(draft.date_from, draft.date_to, bootstrap.date_from, bootstrap.date_to) === "custom" ? (
+                  <option value="custom" disabled>
+                    Custom dates
+                  </option>
+                ) : null}
+                {monthOptions(bootstrap.date_from, bootstrap.date_to).map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
                 ))}
               </select>
             </label>

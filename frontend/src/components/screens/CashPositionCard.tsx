@@ -1,4 +1,4 @@
-import { Building2, Store, Wallet } from "lucide-react";
+import { Store, Wallet } from "lucide-react";
 import { money, type Row } from "../../lib/api";
 import { floorReceivable } from "../../lib/summaryCards";
 import { useDrill, type Level } from "../Drill";
@@ -29,8 +29,8 @@ function ResultAmount({ value, to }: { value: unknown; to: Level }) {
   return <button type="button" className="amount-link numeric" title="Click to see what is behind this amount" onClick={() => drill.open(to)}>{money(value)}</button>;
 }
 
-/** The two cash statements as one teal card: CASH AT STORE (opening + sale - deposit +/- expense = closing) and CASH WITH AGENCY (handed over - credited
- * by the bank = receivable). Every line, figure and drill link is the one the old statements carried; only the look changed. */
+/** The two cash statements merged into the ONE "Cash at store" table in one teal card: opening + sale - deposit +/- expense = closing at store, then
+ * (same table, no second heading) handed over - credited by the bank = receivable. Every figure and drill link is the one the old statements carried. */
 export function CashPositionCard({ cash }: { cash: Row }) {
   const c = cash ?? {};
   const income = Number(c["cash_expense_income"] ?? 0);
@@ -52,12 +52,7 @@ export function CashPositionCard({ cash }: { cash: Row }) {
             <span>Closing Balance at Store</span>
             <ResultAmount value={c["closing_at_store"]} to={cashPanel("closing", "Closing at store")} />
           </div>
-        </div>
-        <div className="cashpos-panel">
-          <h3>
-            <Building2 size={14} aria-hidden /> Cash with agency
-          </h3>
-          <Line label="Cash handed over" value={c["cash_deposit"]} to={cashPanel("deposit", "Cash deposit")} />
+          <Line label="Cash handed over to agency" value={c["cash_deposit"]} to={cashPanel("deposit", "Cash deposit")} />
           <Line label="Cash credited by bank" value={c["cash_received"]} sign="−" to={cashPanel("received", "Cash received")} />
           <div className={`cashpos-bar ${receivable > 0.005 ? "cashpos-bar-amber" : "cashpos-bar-neutral"} ${receivableBad ? "stmt-bad" : ""}`}>
             <span>Cash receivable</span>

@@ -222,8 +222,14 @@ def build_r1_exceptions(bill_lines: pd.DataFrame, result) -> list:
 # Meeting the register — the part that must never lose a remark
 # ---------------------------------------------------------------------------
 
-def sync_exceptions(session, run_id: int, candidates: list) -> dict:
+BILL_SIDE_TYPES = ("bill_not_matched", "ambiguous_edc_other", "no_source_report")
+
+
+def sync_exceptions(session, run_id: int, candidates: list, protect_bills_before: str = None) -> dict:
     """Reconcile this run's candidates against the register.
+
+    `protect_bills_before` (ISO date) is for a WINDOW run (CLAUDE.md 6.59): a bill exception dated before it belongs to the carried-forward
+    earlier period, which this run did not match again, so it is neither re-seen nor auto-resolved - it stays exactly as it was.
 
     - already there  -> keep its status, remarks and ticket reference; advance
                         last_seen. If the amount moved, flag amount_revised.
@@ -321,6 +327,9 @@ def sync_exceptions(session, run_id: int, candidates: list) -> dict:
     auto_resolved = 0
     for key, row in existing.items():
         if key in seen_keys:
+            continue
+        if (protect_bills_before and row.type in BILL_SIDE_TYPES and row.business_date
+                and str(row.business_date) < protect_bills_before):
             continue
         if row.status in OPEN_STATUSES:
             row.status = "auto_resolved"

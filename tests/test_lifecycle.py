@@ -225,14 +225,14 @@ def test_a_row_with_nothing_filled_in_is_ignored(session):
     assert prev.rows[0].verdict == "ignore" and not prev.can_apply
 
 
-def test_one_rejected_row_applies_nothing(session):
+def test_a_bills_file_with_no_passing_row_applies_nothing(session):
     make_pair(session)
     make_pair(session, bill_no="SB1/0002", txn="TXN-2", amount=700.0)
     prev = tu.preview_bills(session, 1, bills_file([
         row_for(**{"Txn 1": "TXN-1"}),
         row_for("SB1/0002", amount="700.00", **{"Txn 1": "TXN-1"})]))        # the same transaction twice
     assert len(prev.accepted) == 0 and len(prev.rejected) == 2 and not prev.can_apply   # BOTH rows: neither is more right
-    with pytest.raises(ValueError, match="nothing is applied"):
+    with pytest.raises(ValueError, match="Nothing to apply"):
         tu.apply_preview(session, prev, "Aditi")
     assert session.query(ManualMatch).count() == 0 and status_of(session, BILL_KEY) == "open"
 
@@ -395,3 +395,91 @@ def test_reversing_one_half_does_not_reopen_a_transaction_the_other_still_holds(
     assert status_of(session, BILL_KEY) == "open"           # the bill is open again
     rf.reverse_refund(session, session.query(TransactionRefund).one().id, "Aditi", "undo")
     assert status_of(session, TXN_KEY) == "open"
+
+
+# --- CLAUDE.md 6.53: an Exception-bills file accepts a split (Txn 2) and applies the rows that pass ----------------
+
+def make_split(session, bill_no="SB1/0001", amount=500.0, legs=(("TXN-A", 300.0), ("TXN-B", 200.0))):
+    """An open bill and two unmapped transactions of the same store whose amounts add up to it."""
+    make_pair(session, bill_no=bill_no, txn="UNUSED-" + bill_no, amount=amount)
+    for txn, amt in legs:
+        session.add(Exception_(exception_key=txn_exception_key("paytm", txn), reconciliation="R1",
+                               type="unmapped_gateway_transaction", business_date=DAY, store="ABD", amount=amt,
+                               detail=json.dumps({"gateway": "paytm", "transaction_id": txn, "payment_mode": "UPI"}),
+                               status="open", first_seen_run_id=1, last_seen_run_id=1, transaction_time="12:31:00"))
+    session.commit()
+
+
+def test_a_split_row_with_two_clean_transactions_is_accepted_and_closes_the_bill_and_both_transactions(session):
+    make_split(session)
+    prev = tu.preview_bills(session, 1, bills_file([row_for(**{"Txn 1": "TXN-A", "Amount 1": "300", "Txn 2": "TXN-B", "Amount 2": "200"})]))
+    assert prev.can_apply and prev.accepted and not prev.rejected, [r.why for r in prev.rejected]
+    counts = tu.apply_preview(session, prev, "Aditi", file_name="split.xlsx")
+    assert counts["matched"] == 1
+    m = session.query(ManualMatch).one()
+    assert (m.transaction_ref, m.transaction_ref_2, m.lifecycle) == ("TXN-A", "TXN-B", "active")
+    assert status_of(session, BILL_KEY) == "closed"
+    assert status_of(session, txn_exception_key("paytm", "TXN-A")) == "closed"
+    assert status_of(session, txn_exception_key("paytm", "TXN-B")) == "closed"
+
+
+def test_a_split_that_does_not_add_up_or_uses_one_transaction_twice_is_rejected(session):
+    make_split(session, legs=(("TXN-A", 300.0), ("TXN-B", 150.0)))
+    prev = tu.preview_bills(session, 1, bills_file([row_for(**{"Txn 1": "TXN-A", "Txn 2": "TXN-B"})]))
+    assert prev.rejected and "total" in " ".join(prev.rejected[0].why)
+    same = tu.preview_bills(session, 1, bills_file([row_for(**{"Txn 1": "TXN-A", "Txn 2": "TXN-A"})]))
+    assert same.rejected and "same transaction" in " ".join(same.rejected[0].why)
+    assert session.query(ManualMatch).count() == 0
+
+
+def test_a_split_leg_named_by_two_rows_rejects_both_rows(session):
+    make_split(session)
+    make_pair(session, bill_no="SB1/0002", txn="TXN-C", amount=200.0)
+    prev = tu.preview_bills(session, 1, bills_file([
+        row_for(**{"Txn 1": "TXN-A", "Txn 2": "TXN-B"}),
+        row_for("SB1/0002", amount="200.00", **{"Txn 1": "TXN-B"})]))
+    assert len(prev.rejected) == 2 and not prev.accepted
+
+
+def test_a_stated_leg_amount_that_the_gateway_does_not_hold_is_rejected(session):
+    make_split(session)
+    prev = tu.preview_bills(session, 1, bills_file([row_for(**{"Txn 1": "TXN-A", "Amount 1": "350", "Txn 2": "TXN-B", "Amount 2": "150"})]))
+    assert prev.rejected and "gateway holds" in " ".join(prev.rejected[0].why)
+
+
+def test_a_bills_file_applies_the_rows_that_pass_and_leaves_the_others_open(session):
+    make_pair(session)
+    make_pair(session, bill_no="SB1/0002", txn="TXN-2", amount=700.0)
+    prev = tu.preview_bills(session, 1, bills_file([
+        row_for(**{"Txn 1": "TXN-1"}),
+        row_for("SB1/0002", amount="700.00", **{"Txn 1": "TXN-NOPE"})]))        # the second names a transaction that is nowhere
+    assert len(prev.accepted) == 1 and len(prev.rejected) == 1 and prev.can_apply
+    counts = tu.apply_preview(session, prev, "Aditi", file_name="mixed.xlsx")
+    assert counts["matched"] == 1
+    assert status_of(session, BILL_KEY) == "closed"
+    assert status_of(session, bill_exception_key(DAY, "ABD", "SB1/0002", "PAYTM EDC")) == "open"
+    from mop_reco.db import ManualMatchBatch
+    batch = session.query(ManualMatchBatch).one()
+    assert (batch.rows_accepted, batch.rows_rejected) == (1, 1)
+
+
+def test_a_transactions_file_is_still_all_or_nothing(session):
+    make_pair(session)
+    prev = tu.preview_txns(session, 1, txns_file([
+        {"gateway": "paytm", "transaction_id": "TXN-1", "customer_name": "Ramesh", "zoho_no": "Z-1", "refund_date": "21/07/2026"},
+        {"gateway": "paytm", "transaction_id": "TXN-MISSING", "customer_name": "Sita", "zoho_no": "Z-2", "refund_date": "21/07/2026"}]))
+    assert prev.accepted and prev.rejected and not prev.can_apply
+    with pytest.raises(ValueError, match="nothing is applied"):
+        tu.apply_preview(session, prev, "Aditi")
+
+
+def test_a_sheet_without_the_system_written_remark_by_and_remark_at_columns_is_still_the_table():
+    import io
+    cols = [c for c in et.bill_columns(pairing=True, screen=False) if c not in ("remark_by", "remark_at")]
+    frame = pd.DataFrame([dict({c: "" for c in cols}, **row_for(**{"Txn 1": "TXN-1"}))])[cols]
+    buf = io.BytesIO()
+    frame.to_excel(buf, index=False)
+    back = tu.read_table_file(buf.getvalue(), "sheet.xlsx", et.bill_columns(pairing=True, screen=False))
+    assert back.iloc[0]["Txn 1"] == "TXN-1" and back.iloc[0]["remark_by"] == "" and back.iloc[0]["remark_at"] == ""
+    with pytest.raises(ValueError, match="missing column"):
+        tu.read_table_file(buf.getvalue(), "sheet.xlsx", et.bill_columns(pairing=True, screen=False) + ["something_else"])

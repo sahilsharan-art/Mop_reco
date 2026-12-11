@@ -87,6 +87,7 @@ export const columns: Partial<Record<ScreenKind, string[]>> = {
     "display_name",
     "username",
     "role",
+    "screens_access",
     "active",
     "must_change_password",
     "last_login_at",

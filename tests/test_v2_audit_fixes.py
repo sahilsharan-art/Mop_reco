@@ -178,3 +178,50 @@ def test_the_cash_sheet_cache_follows_manual_match_state(setup):
         s.commit()
     # the key changed, so the sheet is rebuilt (the figures are unchanged here because the bill is not in r1_bill_lines, but the rebuild must not fail)
     assert c.get('/api/mop/cash').status_code == 200
+
+
+def test_tasks_filter_by_type_and_task_date_and_return_every_row_up_to_the_ceiling(setup):
+    # 2026-12-04: Store Task shows every task (no 50-row page) and can be narrowed by type and by the task's own business date.
+    c, factory = setup
+    with factory() as s:
+        for i, (kind, d) in enumerate([('open_bill', '2026-01-01'), ('open_bill', '2026-01-01'), ('cms_not_done', '2026-01-01')], start=10):
+            s.add(StoreTask(id=i, task_key=f'k{i}', task_type=kind, store='DEMO-A', business_date=d, amount=5.0, raised_on=d, due_by=d, status='open', detail='{}'))
+        s.commit()
+    login(c)
+    assert c.get('/api/mop/tasks?limit=10000').json()['total'] == 4
+    assert len(c.get('/api/mop/tasks?limit=10000').json()['rows']) == 4                       # all rows in one read
+    assert c.get('/api/mop/tasks?limit=10001').status_code == 422                              # a ceiling, not unlimited
+    assert c.get('/api/mop/tasks?task_type=open_bill').json()['total'] == 2
+    assert c.get('/api/mop/tasks?task_type=high_float').json()['total'] == 1
+    assert c.get('/api/mop/tasks?bdate_from=2026-01-02').status_code in (200, 409)             # narrowed past the run: nothing, or "not reconciled"
+    if c.get('/api/mop/tasks?bdate_from=2026-01-02').status_code == 200:
+        assert c.get('/api/mop/tasks?bdate_from=2026-01-02').json()['total'] == 0
+    assert c.get('/api/mop/tasks?bdate_from=2026-01-01&bdate_to=2026-01-01').json()['total'] == 4
+    assert c.get('/api/mop/tasks?bdate_from=junk').status_code == 422
+
+
+def test_narrow_dates_only_tightens_the_period():
+    from datetime import date
+    from api_v2 import narrow_dates
+    lo, hi = date(2026, 4, 1), date(2026, 11, 14)
+    assert narrow_dates(lo, hi) == (lo, hi)
+    assert narrow_dates(lo, hi, '2026-07-01', '2026-07-31') == (date(2026, 7, 1), date(2026, 7, 31))
+    assert narrow_dates(lo, hi, '2025-01-01', '2027-01-01') == (lo, hi)                        # cannot widen past the sidebar period
+
+
+def test_task_age_counts_from_the_business_date_not_from_when_the_task_was_raised(setup):
+    # 2026-12-04: a June bill raised by a late sync read "11 days"; its age is the age of the bill.
+    from datetime import date as _d
+    c, f = setup
+    with f() as s:
+        s.add(StoreTask(id=40, task_key='age-40', task_type='open_bill', store='DEMO-A', business_date='2026-01-01', amount=5.0,
+                        raised_on='2026-01-20', due_by='2026-01-23', status='open', detail='{}'))
+        s.add(StoreTask(id=41, task_key='age-41', task_type='open_bill', store='DEMO-A', business_date='2026-01-01', amount=6.0,
+                        raised_on='2026-01-20', due_by='2026-01-23', status='closed', closed_on='2026-01-11', detail='{}'))
+        s.commit()
+    h = login(c)
+    rows = {r['Task id']: r for r in c.get('/api/mop/tasks?status=all&limit=10000').json()['rows']}
+    live = rows['ST-000040']
+    assert live['Age (days)'] == (_d.today() - _d(2026, 1, 1)).days               # to today, from the business date
+    assert live['Raised on'] == '2026-01-20'                                         # the raised-on column itself is unchanged
+    assert rows['ST-000041']['Age (days)'] == 10                                    # closed: stops on the day it closed

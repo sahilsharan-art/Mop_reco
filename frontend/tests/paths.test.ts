@@ -15,11 +15,16 @@ describe("screenPath (the generic Screen's first-open read)", () => {
     expect(screenPath("cash", f)).toBe(`/cash?${BASE}&offset=0&limit=50`);
   });
   it("tasks add the default sort and drop the empty search and status", () => {
-    expect(screenPath("tasks", f)).toBe(`/tasks?${BASE}&offset=0&limit=50&sort=Overdue+first%2C+oldest+due`);
+    expect(screenPath("tasks", f)).toBe(`/tasks?${BASE}&offset=0&limit=10000&sort=Overdue+first%2C+oldest+due`);
   });
-  it("tasks with a search, status, sort and page keep the order the screen always used", () => {
+  it("tasks ask for every row (no pages), whatever page was remembered, and carry search, status, sort, type and task dates", () => {
     expect(screenPath("tasks", f, { page: 2, search: "ABD", status: "Open", sort: "Store" })).toBe(
-      `/tasks?${BASE}&offset=100&limit=50&search=ABD&status=Open&sort=Store`,
+      `/tasks?${BASE}&offset=0&limit=10000&search=ABD&status=Open&sort=Store`,
+    );
+  });
+  it("tasks carry a type and a task date range", () => {
+    expect(screenPath("tasks", f, { type: "high_float", dateFrom: "2026-07-01", dateTo: "2026-07-31" })).toBe(
+      `/tasks?${BASE}&offset=0&limit=10000&sort=Overdue+first%2C+oldest+due&task_type=high_float&bdate_from=2026-07-01&bdate_to=2026-07-31`,
     );
   });
   it("the exceptions register defaults to amount, high to low", () => {
@@ -62,9 +67,11 @@ describe("the other builders return exactly what the screens used to inline", ()
 describe("one definition: the screens call the shared builders instead of inlining the path", () => {
   const uses: [string, string[]][] = [
     ["components/Screen.tsx", ["screenPath("]],
-    ["components/screens/SummaryTables.tsx", ["summaryTablesPath(", "summaryByDatePath("]],
+    ["components/screens/SummaryTables.tsx", ["summaryTablesPath("]],
+    ["components/screens/ByDateSheet.tsx", ["summaryByDatePath("]],
     ["components/screens/TaskSummary.tsx", ["taskTypesPath("]],
-    ["components/screens/TaskDashboard.tsx", ["taskTypesPath(", "taskStoresPath("]],
+    ["components/screens/TaskDashboard.tsx", ["taskTypesPath("]],
+    ["components/screens/StoreWiseTable.tsx", ["taskStoresPath("]],
     ["components/screens/FloatPage.tsx", ["floatPath("]],
     ["components/screens/CmsPage.tsx", ["cmsPath("]],
     ["components/screens/RefundsPage.tsx", ["refundsPath("]],
@@ -91,10 +98,10 @@ describe("one definition: the screens call the shared builders instead of inlini
   it("no screen still inlines a prefetched path", () => {
     const inline: [string, string][] = [
       ["components/screens/SummaryTables.tsx", "`/summary/tables?"],
-      ["components/screens/SummaryTables.tsx", "`/summary/by-date?"],
+      ["components/screens/ByDateSheet.tsx", "`/summary/by-date?"],
       ["components/screens/TaskSummary.tsx", "`/summary/task-types?"],
       ["components/screens/TaskDashboard.tsx", "`/summary/task-types?"],
-      ["components/screens/TaskDashboard.tsx", "`/summary/task-stores?"],
+      ["components/screens/StoreWiseTable.tsx", "`/summary/task-stores?"],
       ["components/screens/FloatPage.tsx", "`/float?"],
       ["components/screens/CmsPage.tsx", "`/cms?"],
       ["components/screens/RefundsPage.tsx", "`/refunds?"],

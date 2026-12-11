@@ -64,11 +64,12 @@ def test_collected_by_mode_goes_date_then_store_then_bills_with_their_transactio
     assert get(c, 'collected', mode='bogus').status_code == 422
 
 
-def test_total_collected_is_digital_plus_cash_plus_gift_vouchers_and_each_part_links_on(world):
+def test_total_collected_is_digital_plus_cash_without_gift_vouchers_and_each_part_links_on(world):
     c, f, h = world
     p = get(c, 'collected', mode='total').json()
     parts = {r['label'].split(' —')[0]: r['amount'] for r in p['breakdown']['rows']}
     assert p['exact']['value'] == pytest.approx(sum(parts.values()))
+    assert not any('Gift' in k for k in parts)                  # a gift voucher is no longer in Total sale, so not in its collected
     assert any('level' in l for l in links(p)) and any(l.get('panel') == 'collected' for l in links(p) if 'panel' in l)
 
 

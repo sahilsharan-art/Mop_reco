@@ -89,6 +89,8 @@ class ChunkedResult:
     # (total_n/total_v) and how many of those the engine matched to a bill (mapped_n/mapped_v).
     # The Summary's "Mapped / Refunded / Unmapped" strip reads this instead of re-reading the pool.
     txn_agg: pd.DataFrame = None
+    # Window runs: how many pool rows the carried-forward earlier lines held (0 for an ordinary run).
+    carried_marked: int = 0
 
 
 def _empty_pool() -> pd.DataFrame:
@@ -321,6 +323,35 @@ class _PoolStore:
             "used": pd.Series(used, dtype="int64"),
         })
 
+    def consume_carried(self, carried, tier: int, batch_rows: int = 100_000) -> int:
+        """A WINDOW run (CLAUDE.md 6.59) does not re-match the bills of the earlier, carried-forward months, but the transactions those bills hold
+        must still be spoken for. `carried` is an iterable of (gateway, reference, amount, date, store), one per carried matched line:
+        * tier=1: a TIER 1 line (date None) took the first still-unused pool row of its (gateway, reference, amount) in pool order - Tier 1 ranks the
+          k-th bill of a key to the k-th row of that key - so it marks the first unused row of the key. Called BEFORE the window's own Tier 1.
+        * tier=2: a TIER 2 line (EDC OTHER: same store, same date, exact amount) carries its bill's date and store and marks the first unused row of
+          that gateway, amount, date and store (its reference may be empty). Called AFTER the window's own Tier 1, because in a full run Tier 2 only
+          ever sees what Tier 1 left.
+        Returns how many pool rows were marked; a carried line whose transaction is no longer in the pool marks nothing."""
+        rows: list = []
+        for gateway, ref, amount, day, store in carried:
+            if amount is None or gateway is None:
+                continue
+            if tier == 1 and day is None and ref is not None:
+                rows.append((str(gateway), str(ref), float(amount)))
+            elif tier == 2 and day is not None:
+                rows.append((str(gateway), float(amount), str(day), None if store is None else str(store)))
+        sql = ("update pool set used=1 where seq = (select seq from pool where gateway=? and ref=? and abs(amt - ?) < 0.005 "
+               "and used=0 order by seq limit 1)") if tier == 1 else (
+              "update pool set used=1 where seq = (select seq from pool where gateway=? and abs(amt - ?) < 0.005 "
+              "and bdate = ? and (store is ?) and used=0 order by seq limit 1)")
+        marked = 0
+        for i in range(0, len(rows), batch_rows):
+            before = self.db.total_changes
+            self.db.executemany(sql, rows[i:i + batch_rows])
+            marked += self.db.total_changes - before
+        self.db.commit()
+        return marked
+
     def mark_used(self, seqs):
         """Tier 1 consumed these pool rows: a transaction can close one bill only."""
         seqs = [int(x) for x in seqs]
@@ -543,7 +574,7 @@ def plan_chunks(all_dates: list, weight, max_rows: int = None) -> list:
 
 
 def run_r1_chunked(bill_files: dict, pool_files: dict, on_day=None, on_progress=None,
-                   work_dir=None, chunk_rows: int = None) -> ChunkedResult:
+                   work_dir=None, chunk_rows: int = None, carried=None) -> ChunkedResult:
     """R1 over every date in `bill_files` / `pool_files`, one CHUNK in memory.
 
     bill_files: {date_str: POS per-date Parquet path}
@@ -557,6 +588,10 @@ def run_r1_chunked(bill_files: dict, pool_files: dict, on_day=None, on_progress=
     size, lowered if the memory available now could not hold it; 0 = always a
     whole calendar month; N = never more than N digital lines in a chunk. A chunk
     never spans a month boundary and a single date is never split.
+
+    carried: None, or an iterable of (gateway, reference, amount, date, store) for the matched lines of earlier dates that this call does NOT match again (a window
+    run, CLAUDE.md 6.59). The pool rows they hold are marked used before matching starts, so the window cannot take a transaction an earlier bill already
+    holds and the unmapped / consumed figures stay pool-wide correct. `result.carried_marked` reports how many pool rows that marked.
     """
     own_tmp = work_dir is None
     work = Path(work_dir) if work_dir else Path(tempfile.mkdtemp(prefix="r1chunk_"))
@@ -565,6 +600,12 @@ def run_r1_chunked(bill_files: dict, pool_files: dict, on_day=None, on_progress=
     try:
         pool = _PoolStore(pool_files, work / "r1.sqlite")
         pool.build(on_progress=on_progress)
+        carried_marked = 0
+        if carried is not None:
+            carried = list(carried)       # (gateway, reference, amount, date, store); the caller's order does not matter
+            if on_progress:
+                on_progress("Marking the transactions held by the carried-forward earlier months")
+            carried_marked = pool.consume_carried(carried, tier=1)
         tier1_dir = work / "tier1"
         tier1_dir.mkdir(parents=True, exist_ok=True)
 
@@ -609,6 +650,9 @@ def run_r1_chunked(bill_files: dict, pool_files: dict, on_day=None, on_progress=
             del bills, out
             if on_progress:
                 on_progress(f"Tier 1: chunk {ci + 1} of {len(chunks)} ({chunk[0]}..{chunk[-1]})")
+
+        if carried is not None:
+            carried_marked += pool.consume_carried(carried, tier=2)
 
         # ---- pass B: Tier 2 + unmapped + yield, chunk by chunk -------------
         totals = dict(lines=0, tier1=0, tier2=0, ambiguous=0, open_exceptions=0, matched=0,
@@ -682,7 +726,7 @@ def run_r1_chunked(bill_files: dict, pool_files: dict, on_day=None, on_progress=
         }
         return ChunkedResult(summary=summary, unmapped_txns=unmapped,
                              linkage_exceptions=linkage_exc, dates_with_bills=dates_with_bills,
-                             txn_agg=pool.txn_aggregate())
+                             txn_agg=pool.txn_aggregate(), carried_marked=carried_marked)
     finally:
         if pool is not None:
             pool.db.close()

@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Search, Store } from "lucide-react";
-import { money, type Row } from "../../lib/api";
+import { fullRupees, moneyCr2, type Row } from "../../lib/api";
 import { label } from "../table-utils";
 import { useWorkspace } from "../Workspace";
 import { useUiState, useResetOnChange, pickAllowed } from "../../lib/uiState";
@@ -8,6 +8,8 @@ import { EXPOSURE_COLUMNS, EXPOSURE_DEFAULT_SIZE, EXPOSURE_SIZES, exposureView, 
 import { DashCard } from "./DashCard";
 
 const n0 = (v: number) => v.toLocaleString("en-IN");
+/** the exact rupee figure, shown on hover whatever the Rs / Cr switch says */
+const exact = (v: unknown) => (typeof v === "number" ? fullRupees(v) : undefined);
 
 /** The per-store exposure table of the selected period (same columns and values as before), as a card with a search box, a page-size select,
  * "a - b of n", previous / next and sortable headers. What was searched, sorted and paged is remembered; a changed filter returns to page 1. */
@@ -88,12 +90,12 @@ export function StoreExposureCard({ rows }: { rows: Row[] }) {
             {view.rows.map((r) => (
               <tr key={String(r["store"])}>
                 <td className="exposure-store">{String(r["store"] ?? "")}</td>
-                <td className="numeric">{money(r["total_sale"])}</td>
-                <td className="numeric">{money(r["digital_sale"])}</td>
-                <td className="numeric">{money(r["digital_received"])}</td>
-                <td className="numeric">{money(r["digital_receivable"])}</td>
-                <td className="numeric">{money(floorReceivable(r["cash_receivable"]))}</td>
-                <td className={`numeric ${Number(r["closing_balance"]) > 0 ? "exposure-pos" : Number(r["closing_balance"]) < 0 ? "exposure-neg" : ""}`}>{money(r["closing_balance"])}</td>
+                <td className="numeric" title={exact(r["total_sale"])}>{moneyCr2(r["total_sale"])}</td>
+                <td className="numeric" title={exact(r["digital_sale"])}>{moneyCr2(r["digital_sale"])}</td>
+                <td className="numeric" title={exact(r["digital_received"])}>{moneyCr2(r["digital_received"])}</td>
+                <td className="numeric" title={exact(r["digital_receivable"])}>{moneyCr2(r["digital_receivable"])}</td>
+                <td className="numeric" title={exact(floorReceivable(r["cash_receivable"]))}>{moneyCr2(floorReceivable(r["cash_receivable"]))}</td>
+                <td className={`numeric ${Number(r["closing_balance"]) > 0 ? "exposure-pos" : Number(r["closing_balance"]) < 0 ? "exposure-neg" : ""}`} title={exact(r["closing_balance"])}>{moneyCr2(r["closing_balance"])}</td>
               </tr>
             ))}
           </tbody>

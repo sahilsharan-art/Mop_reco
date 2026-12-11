@@ -1,10 +1,14 @@
 import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { api } from "../../lib/api";
+import { api, meQuery } from "../../lib/api";
 import { Button, Modal } from "../ui";
+import { CodeField } from "./CodeField";
 export function PasswordDialog({ close }: { close: () => void }) {
   const qc = useQueryClient();
+  const me = useQuery(meQuery);
+  const needsCode = !!me.data?.needs_code;
+  const [code, setCode] = useState("");
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [repeat, setRepeat] = useState("");
@@ -14,7 +18,7 @@ export function PasswordDialog({ close }: { close: () => void }) {
     try {
       await api("/auth/password", {
         method: "POST",
-        body: JSON.stringify({ current_password: current, new_password: next }),
+        body: JSON.stringify({ current_password: current, new_password: next, code }),
       });
       await qc.invalidateQueries();
       toast.success("Password changed. Other sessions were revoked.");
@@ -66,6 +70,14 @@ export function PasswordDialog({ close }: { close: () => void }) {
         {repeat && next !== repeat ? (
           <div className="alert alert-warning">Passwords do not match.</div>
         ) : null}
+        {needsCode ? (
+          <CodeField
+            sendPath="/auth/password/code"
+            masked={me.data?.email_masked ?? "your email"}
+            code={code}
+            setCode={setCode}
+          />
+        ) : null}
         <div className="modal-footer">
           <Button variant="secondary" type="button" onClick={close}>
             Cancel
@@ -73,7 +85,7 @@ export function PasswordDialog({ close }: { close: () => void }) {
           <Button
             type="submit"
             busy={busy}
-            disabled={!current || !next || next !== repeat}
+            disabled={!current || !next || next !== repeat || (needsCode && !code)}
           >
             Change password
           </Button>

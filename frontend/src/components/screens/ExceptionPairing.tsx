@@ -2,7 +2,7 @@ import { useDeferredValue, useState } from "react";
 import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { Download, MessageSquare, Sparkles, Upload } from "lucide-react";
 import { toast } from "sonner";
-import { api, apiQuery, download, display, money, params, type Row } from "../../lib/api";
+import { api, apiQuery, download, display, fullRupees, params, type Row } from "../../lib/api";
 import { EXCEPTIONS_DEFAULT_SORT, exceptionBillsPath } from "../../lib/paths";
 import { useWorkspace } from "../Workspace";
 import { useUiState, useResetOnChange, pickAllowed } from "../../lib/uiState";
@@ -14,6 +14,8 @@ import { TableUpload } from "./TableUpload";
 import { Collapsible, Grid, Pager, type Col } from "./shared";
 
 const n0 = (v: unknown) => Number(v ?? 0).toLocaleString("en-IN");
+// Exceptions show every amount in whole rupees (2026-12-09), whatever the Rs / Cr switch says: a bill of Rs 82 reads "Rs 0.0082 Cr" otherwise.
+const money = (v: unknown) => (typeof v === "number" ? fullRupees(v) : "—");
 const STATUS_LABEL: [string, string][] = [
   ["", "Open and under investigation"],
   ["open", "Open"],
@@ -151,7 +153,7 @@ export function ExceptionBills() {
     { key: "store" },
     { key: "bill_no", title: "Bill no", cell: (r) => <button type="button" className="amount-link" onClick={() => drill.open({ kind: "panel", panel: "bill", query: { bill_no: String(r["bill_no"]), business_date: String(r["date"] ?? ""), store: String(r["store"] ?? "") }, crumb: String(r["bill_no"]) })}>{String(r["bill_no"])}</button> },
     { key: "mop", title: "MOP" },
-    { key: "amount" },
+    { key: "amount", cell: (r) => money(r["amount"]) },
     { key: "created_by", title: "Created by" },
     { key: "status", cell: (r) => <Pill tone={r["status"] === "open" ? "warning" : "neutral"}>{String(r["status"] ?? "").replaceAll("_", " ")}</Pill> },
     ...(live
@@ -259,7 +261,7 @@ export function ExceptionBills() {
           </p>
           {second.data ? (
             <Grid
-              columns={[{ key: "bill_no", title: "Bill no" }, { key: "store" }, { key: "bill_date", title: "Bill date" }, { key: "amount" }, { key: "matched_txn", title: "Matched transaction" }, { key: "second_gateway", title: "Gateway" }, { key: "second_txn_id", title: "Open transaction" }, { key: "second_date", title: "Date" }, { key: "second_time", title: "Time" }]}
+              columns={[{ key: "bill_no", title: "Bill no" }, { key: "store" }, { key: "bill_date", title: "Bill date" }, { key: "amount", cell: (r) => money(r["amount"]) }, { key: "matched_txn", title: "Matched transaction" }, { key: "second_gateway", title: "Gateway" }, { key: "second_txn_id", title: "Open transaction" }, { key: "second_date", title: "Date" }, { key: "second_time", title: "Time" }]}
               rows={second.data.rows}
               rowKey={(r, i) => `${r["bill_no"]}-${r["second_txn_id"]}-${i}`}
               empty="No bill has a second open transaction."
@@ -350,9 +352,9 @@ function ClusterModal({ cid, runId, close, done }: { cid: number; runId: number;
             {data.can_pair ? " The counts are equal, so they can be paired in time order; the amounts are identical, so no figure moves." : " The counts differ, so this cannot be paired as a set: match each bill by hand, or refund the extra transactions."}
           </p>
           <h3 className="muted">Bills</h3>
-          <Grid columns={[{ key: "bill_no", title: "Bill no" }, { key: "date" }, { key: "time" }, { key: "mop", title: "MOP" }, { key: "amount" }]} rows={data.bills} rowKey={(r, i) => `${r["bill_no"]}-${i}`} />
+          <Grid columns={[{ key: "bill_no", title: "Bill no" }, { key: "date" }, { key: "time" }, { key: "mop", title: "MOP" }, { key: "amount", cell: (r) => money(r["amount"]) }]} rows={data.bills} rowKey={(r, i) => `${r["bill_no"]}-${i}`} />
           <h3 className="muted">Transactions</h3>
-          <Grid columns={[{ key: "txn_id", title: "Transaction id" }, { key: "gateway" }, { key: "date" }, { key: "time" }, { key: "amount" }]} rows={data.transactions} rowKey={(r, i) => `${r["txn_id"]}-${i}`} />
+          <Grid columns={[{ key: "txn_id", title: "Transaction id" }, { key: "gateway" }, { key: "date" }, { key: "time" }, { key: "amount", cell: (r) => money(r["amount"]) }]} rows={data.transactions} rowKey={(r, i) => `${r["txn_id"]}-${i}`} />
         </>
       ) : null}
       <div className="modal-footer">
@@ -409,7 +411,7 @@ export function ExceptionTransactions() {
     { key: "date" },
     { key: "time" },
     { key: "store" },
-    { key: "amount" },
+    { key: "amount", cell: (r) => money(r["amount"]) },
     { key: "payment_mode", title: "Payment mode" },
     { key: "status", cell: (r) => <Pill tone={r["status"] === "open" ? "warning" : "neutral"}>{String(r["status"] ?? "").replaceAll("_", " ")}</Pill> },
     ...(live
