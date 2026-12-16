@@ -213,3 +213,15 @@ test("the Float register has no Cash received column", () => {
   expect(f).not.toContain('title: "Cash received"');
   expect(f).toContain('title: "Closing balance"');
 });
+
+test("the filled-table upload says 'no row can be applied' for a bills file, not the all-or-nothing wording", () => {
+  const u = readFileSync(new URL("../src/components/screens/TableUpload.tsx", import.meta.url), "utf8");
+  expect(u).toContain("No row of this file can be applied, so nothing was written.");
+  expect(u).toContain("Nothing can be applied while any row is rejected. Correct the file and check it again."); // still the transactions file
+});
+
+test("the filled-table upload offers the blank template, from the route that serves it", () => {
+  const u = readFileSync(new URL("../src/components/screens/TableUpload.tsx", import.meta.url), "utf8");
+  expect(u).toContain("Download the blank template");
+  expect(u).toContain("`/exceptions/${kind}/template`");
+});

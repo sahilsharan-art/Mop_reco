@@ -211,3 +211,23 @@ def test_a_store_master_edit_applies_to_the_next_read_immediately(session):
     assert masters.resolve_store(session, "axis_mid", "A1", datetime.now().date()).store == "BBB"
     # the day before the edit still resolves to the old store
     assert masters.resolve_store(session, "axis_mid", "A1", date(2026, 5, 1)).store == "AAA"
+
+
+def test_a_second_run_in_the_same_process_reads_the_master_after_the_first_runs_session_is_gone(tmp_path):
+    """Runs 15 and 16 (2026-12-14) died with DetachedInstanceError: the version cache held the live ORM object of the FIRST run's session
+    (keyed by database, not session). The first run after a restart worked; every later one in the same process failed at the first lookup."""
+    db = tmp_path / "t.db"
+    masters.clear_caches()
+    s1 = get_session(init_db(get_engine(db)))
+    _import_all(s1)
+    assert masters.resolve_store(s1, "paytm_mid", "P1", date(2026, 5, 15)).store == "AAA"
+    s1.commit()            # a commit expires every loaded attribute (expire_on_commit), as the run's per-date commits do
+    s1.close()             # the run ends and its session is closed
+    s2 = get_session(get_engine(db))                       # the next run, same process, same database, new session
+    try:
+        assert masters.resolve_store(s2, "paytm_mid", "P1", date(2026, 5, 15)).store == "AAA"
+        version, rows = masters.get_rows_asof(s2, "store", date(2026, 5, 15))
+        assert version.id and version.loaded_at and len(rows) == 2
+    finally:
+        s2.close()
+        masters.clear_caches()

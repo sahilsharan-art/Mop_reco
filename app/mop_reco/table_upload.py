@@ -105,6 +105,28 @@ def template_frame(kind: str) -> pd.DataFrame:
     return pd.DataFrame(columns=cols)
 
 
+def template_instructions(kind: str) -> pd.DataFrame:
+    """The 'How to fill' sheet that travels with the blank template. It is the SECOND sheet: the reader only ever reads the first."""
+    if kind == "bills":
+        rows = [
+            ("Columns to fill", "date (DD/MM/YYYY), store, bill_no and mop - copied exactly from the Exception bills table, they identify the bill. Then Txn 1."),
+            ("Txn 1", "The transaction id that paid the bill. Its amount must equal the bill exactly, it must be in the bill's store, SUCCESS, and not already used by another bill."),
+            ("Two payments for one bill", "Put the first id in Txn 1 and the second in Txn 2. Their amounts must add up to the bill exactly. Amount 1 and Amount 2 are optional; if typed they must equal the transactions' own amounts."),
+            ("Remark only", "Leave Txn 1 empty and type the remark. The remark is recorded on the bill's exception."),
+            ("Leave empty / not needed", "remark_by and remark_at are written by the system; leave them empty or leave the columns out."),
+            ("What happens", "The file is checked first and nothing is written. Rows that pass are applied after you confirm; a row that fails stays open and is listed with its reason."),
+            ("Easier way", "Download the Exception bills table (Export all) and fill Txn 1 in that file - it already carries the date, store, bill_no and mop of every open bill."),
+        ]
+    else:
+        rows = [
+            ("Columns to fill", "gateway and transaction_id - copied exactly from the Exception transactions table."),
+            ("Match to a bill", "Type the bill number in matched_bill. The bill must be open, in the transaction's store, with the same amount."),
+            ("Customer refund", "Type customer_name, zoho_no and refund_date (DD/MM/YYYY) - all three. A row is either a match or a refund, never both."),
+            ("What happens", "The file is checked first and nothing is written. If any row is rejected nothing is applied."),
+        ]
+    return pd.DataFrame(rows, columns=["Item", "How to fill it"])
+
+
 # ---------------------------------------------------------------------------
 # The preview
 # ---------------------------------------------------------------------------

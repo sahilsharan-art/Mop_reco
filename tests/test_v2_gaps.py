@@ -603,3 +603,22 @@ def test_every_store_day_of_the_period_comes_in_one_answer_for_expand_all(setup)
 def test_the_all_stores_answer_needs_sign_in(setup):
     c, f = setup
     assert c.get('/api/mop/summary/by-date/stores').status_code == 401
+
+
+@pytest.mark.parametrize('kind', ['bills', 'transactions'])
+def test_the_upload_template_is_the_tables_columns_and_reads_back_with_the_uploads_own_reader(setup, kind):
+    import io
+    import openpyxl
+    from mop_reco import exception_tables as et, table_upload as tu
+    c, f = setup
+    assert c.get(f'/api/mop/exceptions/{kind}/template').status_code in (401, 403)          # signed in only
+    login(c)
+    r = c.get(f'/api/mop/exceptions/{kind}/template')
+    assert r.status_code == 200 and f'exception_{kind}_upload_template.xlsx' in r.headers['content-disposition']
+    wb = openpyxl.load_workbook(io.BytesIO(r.content))
+    assert wb.sheetnames[1] == 'How to fill'                                              # sheet 1 is the one the upload reads
+    expected = et.bill_columns(pairing=True, screen=False) if kind == 'bills' else list(et.TXN_COLUMNS)
+    assert [c_.value for c_ in wb.worksheets[0][1]] == expected and wb.worksheets[0].max_row == 1   # names only, no data
+    text = ' '.join(str(v.value) for row in wb['How to fill'].iter_rows() for v in row if v.value)
+    assert ('Txn 2' in text and 'Txn 1' in text) if kind == 'bills' else ('matched_bill' in text and 'zoho_no' in text)
+    assert len(tu.read_table_file(r.content, 'template.xlsx', expected)) == 0               # accepted by the real reader, with no rows

@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import io_
+from . import io_, parse_cache
 from .config import Config
 from .masters import (
     UnmappedEntry,
@@ -303,8 +303,22 @@ NEWEST_ONLY_SOURCES = {
 }
 
 
+# The per-file parse cache (parse_cache.py, CLAUDE.md 6.61). A reader's version string changes whenever what it extracts
+# changes, so every cached file of that source is parsed once more; the cache is otherwise keyed on path + mtime + size.
+# Axis CMS is deliberately not cached: a file takes 0.1-0.2 s to read, and its frame does not read back identical from Parquet.
+PARSE_CACHE_VERSION = {
+    "axis_edc": "2026-12-16 v1",
+    "bajaj": "2026-12-16 v1",
+    "paytm_settlement": "2026-12-16 v1",
+}
+
+
+def _parse_cache_root() -> Path:
+    return WAREHOUSE_ROOT / "_parse_cache"
+
+
 def read_source_files(config: Config, source: str, file_path_override, read_one, key_col: str = None,
-                      key_label: str = None, make_key=None):
+                      key_label: str = None, make_key=None, cache_version: str = None):
     """THE default way to read a source: every discovered file, concatenated, with a row present in more than
     one file resolved to the most recently modified file on its natural key, and every superseded row reported.
 
@@ -316,7 +330,14 @@ def read_source_files(config: Config, source: str, file_path_override, read_one,
     files = _discover_files_for_source(config, source, file_path_override)
     parts = []
     for fp, mt in files:
-        part = read_one(fp, mt)
+        if cache_version:
+            part, _meta, hit = parse_cache.load_or_build(
+                _parse_cache_root(), source, fp, cache_version, lambda fp=fp, mt=mt: (read_one(fp, mt), {}),
+                write=not _DRY_RUN.get())
+            if hit:
+                logger.info(f"ingest[{source}]: '{Path(fp).name}' - {len(part)} rows (parse cache)")
+        else:
+            part = read_one(fp, mt)
         if part is None:
             continue
         if "_src_file" not in part.columns:
@@ -545,6 +566,32 @@ def _normalise_row_width(rows: list, width: int):
     return out, wide, narrow
 
 
+def _parse_paytm_zip(zpath: Path, encoding, mtime) -> tuple:
+    """ONE Paytm zip -> (frame, meta): the kept columns, single quotes stripped, transaction_id and utr_no cleaned, and the
+    `_src_file` / `_src_mtime` stamps. Exactly the per-file steps ingest_paytm used to run on the concatenated frame -
+    each is applied cell by cell, so doing it per file gives the same cells."""
+    result = io_.read_any(zpath, encoding=encoding)
+    header_idx = io_.find_header_row(result.grid, PAYTM_REQUIRED_COLUMNS)
+    header = [str(c).strip() for c in result.grid[header_idx]]
+    part_rows = result.grid[header_idx + 1:]
+
+    part_rows, wide, narrow = _normalise_row_width(part_rows, len(header))
+
+    # Only the columns the ingest keeps are turned into a frame (13 of the file's 100 - building
+    # all 100 as Arrow strings was ~15 s a month). Same columns, same order, same values.
+    position = {name: i for i, name in reversed(list(enumerate(header)))}   # first wins, as df[col] did
+    kept = [c for c in PAYTM_REQUIRED_COLUMNS if c in position]
+    part_df = pd.DataFrame({c: [row[position[c]] for row in part_rows] for c in kept}, columns=kept)
+
+    # Values arrive wrapped in single quotes ('SUCCESS') — strip them everywhere.
+    part_df = _strip_quotes_columns(part_df)
+    part_df["transaction_id"] = part_df["transaction_id"].map(io_.clean_ref)
+    part_df["utr_no"] = part_df["utr_no"].map(io_.clean_ref)
+    part_df["_src_file"] = str(zpath)
+    part_df["_src_mtime"] = mtime
+    return part_df, {"wide": wide, "narrow": narrow, "header_width": len(header), "encoding_used": result.encoding_used}
+
+
 def ingest_paytm(config: Config, session, file_paths: list = None) -> tuple:
     """`file_paths` scopes the read to specific zip parts; omit it to read every
     part discovered for the source (CLAUDE.md section 5 — multi-part export)."""
@@ -569,18 +616,21 @@ def ingest_paytm(config: Config, session, file_paths: list = None) -> tuple:
     ragged_narrow = 0
     for zpath in sorted(zip_files):
         mtime = datetime.fromtimestamp(zpath.stat().st_mtime)
-        result = io_.read_any(zpath, encoding=encoding)
-        header_idx = io_.find_header_row(result.grid, PAYTM_REQUIRED_COLUMNS)
-        header = [str(c).strip() for c in result.grid[header_idx]]
-        part_rows = result.grid[header_idx + 1:]
-
-        part_rows, wide, narrow = _normalise_row_width(part_rows, len(header))
+        # What is cached is this one zip's own parse, up to and including the quote strip and the reference clean-up - all
+        # per-cell work that depends on nothing but the file. Overlap between zips, the number / date conversions, store
+        # resolution and everything after it are done on every run, as before (CLAUDE.md 6.61).
+        part_df, meta, hit = parse_cache.load_or_build(
+            _parse_cache_root(), "paytm_settlement", zpath,
+            f"{PARSE_CACHE_VERSION['paytm_settlement']}|{encoding}",
+            lambda zpath=zpath, mtime=mtime: _parse_paytm_zip(zpath, encoding, mtime),
+            write=not _DRY_RUN.get())
+        wide, narrow, width = meta["wide"], meta["narrow"], meta["header_width"]
         if wide:
             ragged_wide += wide
             logger.warning(
                 f"ingest_paytm: part '{zpath.name}' — {wide} row(s) carry MORE fields than the "
-                f"{len(header)}-column header. The named columns align correctly, so the first "
-                f"{len(header)} fields are kept and the extra trailing fields are dropped. "
+                f"{width}-column header. The named columns align correctly, so the first "
+                f"{width} fields are kept and the extra trailing fields are dropped. "
                 "Counted and reported, not silently absorbed."
             )
         if narrow:
@@ -589,28 +639,12 @@ def ingest_paytm(config: Config, session, file_paths: list = None) -> tuple:
                 f"ingest_paytm: part '{zpath.name}' — {narrow} row(s) carry FEWER fields than the "
                 f"header and were padded. Reported: a short row may mean a truncated export."
             )
-
-        # Only the columns the ingest keeps are turned into a frame (13 of the file's 100 - building
-        # all 100 as Arrow strings was ~15 s a month). Same columns, same order, same values.
-        position = {name: i for i, name in reversed(list(enumerate(header)))}   # first wins, as df[col] did
-        kept = [c for c in PAYTM_REQUIRED_COLUMNS if c in position]
-        part_df = pd.DataFrame({c: [row[position[c]] for row in part_rows] for c in kept}, columns=kept)
-        part_df["_src_file"] = str(zpath)
-        part_df["_src_mtime"] = mtime
         rows_before += len(part_df)
         parts.append(part_df)
-        files_meta.append(FileRead(path=str(zpath), mtime=mtime, encoding=result.encoding_used))
-        logger.info(f"ingest_paytm: part '{zpath.name}' — {len(part_df)} rows")
+        files_meta.append(FileRead(path=str(zpath), mtime=mtime, encoding=meta["encoding_used"]))
+        logger.info(f"ingest_paytm: part '{zpath.name}' — {len(part_df)} rows" + (" (parse cache)" if hit else ""))
 
     combined = pd.concat(parts, ignore_index=True)
-
-    # Values arrive wrapped in single quotes ('SUCCESS') — strip them everywhere.
-    stamp = combined[["_src_file", "_src_mtime"]]
-    combined = _strip_quotes_columns(combined.drop(columns=["_src_file", "_src_mtime"]))
-    combined["_src_file"], combined["_src_mtime"] = stamp["_src_file"].to_numpy(), stamp["_src_mtime"].to_numpy()
-
-    combined["transaction_id"] = combined["transaction_id"].map(io_.clean_ref)
-    combined["utr_no"] = combined["utr_no"].map(io_.clean_ref)
 
     # A transaction present in more than one file is the SAME transaction re-exported (a settlement report is regenerated
     # and replaced). The MOST RECENTLY MODIFIED file wins, exactly as for every other multi-file source (CLAUDE.md 4 and
@@ -769,7 +803,8 @@ def ingest_axis_edc(config: Config, session, file_path: Path = None) -> tuple:
     # _discover_files_for_source).
     # RRN is the natural key - two files sharing an RRN are the same transaction re-exported, never two
     # different transactions sharing a date (see _resolve_key_overlaps' own docstring for why date was wrong).
-    df, files, supersede_report = read_source_files(config, "axis_edc", file_path, _read_axis_edc_file, "RRN")
+    df, files, supersede_report = read_source_files(config, "axis_edc", file_path, _read_axis_edc_file, "RRN",
+                                                    cache_version=PARSE_CACHE_VERSION["axis_edc"])
 
     stores, rows_with_store, rows_without_date, unmapped_agg = _resolve_store_column(
         session, "axis_mid", df["MID"], df["GROSS_AMT"], df["business_date"]
@@ -1073,7 +1108,8 @@ def ingest_bajaj(config: Config, session, file_path: Path = None) -> tuple:
     # all, which the caller reports as NOT SUPPLIED for those two months,
     # distinct from a file that exists but holds zero transactions).
     # Transaction Id is the natural key - the join key back to the bill's own rrn (CLAUDE.md 5).
-    df, files, supersede_report = read_source_files(config, "bajaj", file_path, _read_bajaj_file, "Transaction Id")
+    df, files, supersede_report = read_source_files(config, "bajaj", file_path, _read_bajaj_file, "Transaction Id",
+                                                    cache_version=PARSE_CACHE_VERSION["bajaj"])
     if df is None:
         return pd.DataFrame(), LoadReport(
             source="bajaj", status="no_source_report",
@@ -1494,7 +1530,7 @@ def _ingest_pos_bill_wise_one_file(config: Config, file_path: Path, mtime,
 
 
 def ingest_pos_bill_wise(config: Config, session, file_path: Path = None,
-                         use_warehouse: bool = True, on_progress=None, date_from=None, date_to=None) -> tuple:
+                         use_warehouse: bool = True, on_progress=None, date_from=None, date_to=None, frozen_before=None) -> tuple:
     """`file_path` targets one specific dump; omit it to read every file
     discovered for the source (CLAUDE.md section 4) — a folder can hold one
     file per month (April, May, June, July, August) as well as competing
@@ -1513,7 +1549,8 @@ def ingest_pos_bill_wise(config: Config, session, file_path: Path = None,
     if file_path is None and source_mode("pos_bill_wise") == "erp":
         # The ERP is this environment's POS source (an explicit file_path still means "read that file").
         from .erp_ingest import ingest_pos_from_erp
-        return ingest_pos_from_erp(config, session, date_from, date_to, on_progress=on_progress)
+        extra = {"frozen_before": frozen_before} if frozen_before is not None else {}       # only a window run sets it (CLAUDE.md 6.62)
+        return ingest_pos_from_erp(config, session, date_from, date_to, on_progress=on_progress, **extra)
 
     files = _discover_files_for_source(config, "pos_bill_wise", file_path)
 

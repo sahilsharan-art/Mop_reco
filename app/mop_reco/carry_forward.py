@@ -49,6 +49,63 @@ def _run_range(run: Run):
     return lo, hi
 
 
+class SubPeriodRunError(WindowRunError):
+    """The run would cover less than the latest completed run, so every page would show only that slice (CLAUDE.md 6.60)."""
+
+
+def latest_completed_range(session):
+    """(run, lo, hi) of the latest COMPLETED run, or None when there is none. A held ("partial") or failed run never counts."""
+    run = session.query(Run).filter(Run.status == "completed").order_by(Run.id.desc()).first()
+    if run is None:
+        return None
+    lo, hi = _run_range(run)
+    return (run, lo, hi) if lo is not None and hi is not None else None
+
+
+def check_not_sub_period(session, date_from: date, date_to: date) -> None:
+    """Refuse a run whose range does not cover the latest completed run's range: the pages follow the latest completed run, so such a run
+    would make every date outside it read as "not reconciled" and the register would auto-resolve what lies outside it (runs 12, 14 and
+    17: 6,337 exceptions auto-resolved, 463 manual matches orphaned). A part-period run (plan_part_period) is the way to re-run only
+    the recent part: the earlier period is carried forward and the run still covers the whole period."""
+    latest = latest_completed_range(session)
+    if latest is None:
+        return
+    run, lo, hi = latest
+    if date_from > lo or date_to < hi:
+        raise SubPeriodRunError(
+            f"Run #{run.id} covers {lo} to {hi}. A run for {date_from} to {date_to} would leave every page showing only that part. "
+            f"Choose 'Part period' to re-run only {date_from} onward and keep {lo} to {date_from - timedelta(days=1)} as it is, "
+            f"or run the whole period {lo} to {max(hi, date_to)}.")
+
+
+def plan_part_period(session, part_from: date, part_to: date) -> dict:
+    """A PART-PERIOD run: re-match `part_from`..`part_to`, keep everything before `part_from` exactly as the last good run left it.
+
+    The earlier period is the latest completed run's own range up to the day before `part_from` (it is carried forward by the window
+    machinery, so the new run is still a whole-period run to every page). `part_to` must reach the end of what that run holds, otherwise
+    the dates after it would drop out of the new run. Returns {full: True, ...} when nothing earlier exists (an ordinary run)."""
+    if part_to < part_from:
+        raise WindowRunError("The end date is before the start date.")
+    saw_earlier = False
+    for run in session.query(Run).filter(Run.status == "completed").order_by(Run.id.desc()):
+        lo, hi = _run_range(run)
+        if lo is None or hi is None or lo >= part_from:
+            continue
+        saw_earlier = True
+        if hi < part_from - timedelta(days=1):
+            continue                      # this run stops before the part starts: it cannot carry the days in between
+        if part_to < hi:
+            raise WindowRunError(
+                f"Run #{run.id} holds results up to {hi}, but this part ends on {part_to}: the dates after it would drop out. "
+                f"Set the end date to {hi} or later, or run the whole period.")
+        return {"full": False, "date_from": lo, "window_from": part_from, "date_to": part_to, "base_run": run.id, "base_to": hi,
+                "carried_days": (part_from - lo).days, "matched_days": (part_to - part_from).days + 1}
+    if saw_earlier:
+        raise WindowRunError(f"No completed run reaches {part_from - timedelta(days=1)}, so the days before {part_from} cannot be carried forward. Run the whole period.")
+    return {"full": True, "date_from": part_from, "window_from": None, "date_to": part_to, "base_run": None,
+            "note": "Nothing earlier has been reconciled, so this is an ordinary run."}
+
+
 def find_base_run(session, date_from: date, window_from: date, exclude_run_id: int = None) -> Run:
     """The latest COMPLETED run whose range covers [date_from, window_from - 1]. A held ("partial") or failed run is never a base.
     Raises WindowRunError naming the reason when there is none."""

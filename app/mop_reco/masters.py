@@ -19,6 +19,7 @@ fallback from the POS dump instead — see `derive_provisional_store_master`.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 import hashlib
 import json
 import logging
@@ -608,6 +609,16 @@ def _db_key(session) -> str:
 _VERSION_CACHE: dict = {}
 
 
+def _snapshot(version):
+    """A plain, session-free copy of a MasterVersion row's columns.
+
+    The cache is process-wide and keyed by DATABASE, not by session. Caching the ORM object itself kept it bound to the session that loaded it:
+    when that session committed (attributes expire) and closed, the next run in the same process read a detached object and died with
+    DetachedInstanceError (runs 15 and 16, 2026-12-14). Every caller only reads columns (id, loaded_at, row_count, source_file_path ...), so a
+    snapshot behaves identically and can outlive any session."""
+    return SimpleNamespace(**{c.key: getattr(version, c.key) for c in MasterVersion.__table__.columns})
+
+
 def _find_version_asof(session, master_name: str, as_of):
     if isinstance(as_of, date) and not isinstance(as_of, datetime):
         # End-of-day, not start-of-day: a version loaded at any point during
@@ -637,8 +648,8 @@ def _find_version_asof(session, master_name: str, as_of):
         )
     if version is None:
         raise MasterLoadError(f"No version of master '{master_name}' has ever been loaded")
-    _VERSION_CACHE[cache_key] = version
-    return version
+    _VERSION_CACHE[cache_key] = _snapshot(version)
+    return _VERSION_CACHE[cache_key]
 
 
 def get_rows_asof(session, master_name: str, as_of):

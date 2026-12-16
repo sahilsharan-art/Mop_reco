@@ -506,6 +506,22 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
         mime = "text/csv" if result.fmt == "csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         return Response(result.data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{result.filename}"'})
 
+    @app.get(prefix + "/exceptions/{kind}/template")
+    def exception_table_template(kind: Literal["bills", "transactions"], u=Depends(signed_in)):
+        """The blank upload file: the table's own columns (sheet 1, the one that is read) and a 'How to fill' sheet. Column names only - no data."""
+        out = BytesIO()
+        opts = {"options": {"strings_to_formulas": False, "strings_to_urls": False}}
+        with pd.ExcelWriter(out, engine="xlsxwriter", engine_kwargs=opts) as w:
+            frame = tu.template_frame(kind)
+            frame.to_excel(w, index=False, sheet_name="Exception " + kind)
+            w.sheets["Exception " + kind].set_column(0, max(len(frame.columns) - 1, 0), 18, w.book.add_format({"num_format": "@"}))
+            how = tu.template_instructions(kind)
+            how.to_excel(w, index=False, sheet_name="How to fill")
+            w.sheets["How to fill"].set_column(0, 0, 28)
+            w.sheets["How to fill"].set_column(1, 1, 110, w.book.add_format({"text_wrap": True}))
+        return Response(out.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="exception_{kind}_upload_template.xlsx"'})
+
     @app.post(prefix + "/exceptions/{kind}/upload")
     def exception_table_upload(kind: Literal["bills", "transactions"], file: UploadFile = File(...), run_id: int = Form(...),
                                confirm: bool = Form(False), expect_accepted: int = Form(-1), u=Depends(signed_in), s=Depends(db)):

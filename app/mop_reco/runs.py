@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from . import ingest as ingest_mod
+from . import erp_ingest as erp_ingest_mod
 from . import store_sheet_source
 from .config import Config
 from . import carry_forward
@@ -133,7 +134,7 @@ def _record_files(session, run_id: int, report):
 
 def run_reconciliation(config: Config, session, date_from=None, date_to=None,
                        triggered_by: str = None, source_file_paths: dict = None,
-                       use_stored_masters: dict = None, window_from=None) -> dict:
+                       use_stored_masters: dict = None, window_from=None, allow_sub_period: bool = False) -> dict:
     """Ingest every available source, run R1, persist everything.
 
     `window_from` (a date, or None for an ordinary full run): a WINDOW run (CLAUDE.md 6.59). Only bills dated on or after it are matched;
@@ -189,6 +190,9 @@ def run_reconciliation(config: Config, session, date_from=None, date_to=None,
         else:
             base_run = carry_forward.find_base_run(session, d_from, window_from)     # raises, naming what to do, before a Run row exists
 
+    if not allow_sub_period and d_from is not None and d_to is not None:
+        carry_forward.check_not_sub_period(session, d_from, d_to)      # CLAUDE.md 6.60: refused before a Run row exists, so it leaves no trace
+
     started = datetime.now()
     run = Run(
         started_at=started,
@@ -223,9 +227,12 @@ def run_reconciliation(config: Config, session, date_from=None, date_to=None,
                 logger.warning(f"run {run.id}: master pre-flight: {warning}")
 
         with _stage(session, run, timings, "ingest_pos_bill_wise"):
+            # A window run carries the period before its window, so those POS days are not read again from the ERP (6.62).
+            pos_extra = ({"frozen_before": window_from}
+                         if window_from is not None and not erp_ingest_mod.pull_earlier_in_window_runs(config) else {})
             bills, bills_report = ingest_mod.ingest_pos_bill_wise(
                 config, session, file_path=source_file_paths.get("pos_bill_wise"),
-                on_progress=_progress, date_from=date_from, date_to=date_to)
+                on_progress=_progress, date_from=date_from, date_to=date_to, **pos_extra)
             load_reports["pos_bill_wise"] = bills_report
             _record_files(session, run.id, bills_report)
 

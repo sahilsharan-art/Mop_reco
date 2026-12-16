@@ -352,3 +352,34 @@ def test_cms_export_is_the_wide_workbook_for_the_period_and_needs_sign_in(workfl
     cells=[str(x.value) for row in ws.iter_rows(min_row=4,max_row=ws.max_row) for x in row if x.value is not None]
     assert 'DEMO-A' in cells                                               # the store rows are there
     assert any(str(x.value).startswith('=') for row in ws.iter_rows(min_row=4,max_row=6) for x in row)     # closing / totals are live formulas
+
+
+def test_part_period_run_carries_the_earlier_period_and_a_slice_run_is_refused(workflow,monkeypatch):
+    """CLAUDE.md 6.60: From..To is the part to re-run; the earlier period comes from the last good run. A plain December-only run is refused."""
+    import api_v2_workflows as adapter
+    from datetime import datetime
+    c,f=workflow;h=login(c)
+    monkeypatch.setattr(adapter.coverage,'all_source_dates',lambda cfg:{})
+    monkeypatch.setattr(adapter.coverage,'range_problems',lambda *a:[])
+    monkeypatch.setattr(adapter.coverage,'axis_parking_note',lambda *a:None)
+    monkeypatch.setattr(adapter.master_files,'preflight_masters',lambda *a,**kw:[])
+    with f() as s:s.add(Run(id=50,started_at=datetime.now(),finished_at=datetime.now(),status='completed',business_dates=json.dumps(['2026-04-01','2026-12-07'])));s.commit()
+    part={'date_from':'2026-12-01','date_to':'2026-12-13','part_period':True}
+    plan=c.post('/api/mop/runs/preflight',headers=h,json=part).json()
+    assert plan['window']['base_run']==50 and plan['window']['period_from']=='2026-04-01' and plan['window']['carried_days']==244 and plan['window']['matched_days']==13
+    assert plan['subperiod_error'] is None
+    plain={'date_from':'2026-12-01','date_to':'2026-12-13'}
+    assert 'only that part' in c.post('/api/mop/runs/preflight',headers=h,json=plain).json()['subperiod_error']
+    assert c.post('/api/mop/runs/start',headers=h,json={**plain,'confirmed':True}).status_code==422        # refused before anything is queued
+    recorded=[]
+    def run(cfg,session,lo,hi,**kw):
+        recorded.append((lo.isoformat(),hi.isoformat(),kw['window_from'].isoformat()))
+        session.add(Run(id=51,started_at=datetime.now(),finished_at=datetime.now(),status='completed',business_dates=json.dumps([lo.isoformat(),hi.isoformat()])));session.commit()
+    monkeypatch.setattr(adapter.runs,'run_reconciliation',run)
+    assert c.post('/api/mop/runs/start',headers=h,json={**part,'confirmed':True}).status_code==200
+    import time
+    for _ in range(100):
+        with f() as s:done=s.get(Run,51)
+        if done is not None:break
+        time.sleep(.02)
+    assert recorded==[('2026-04-01','2026-12-13','2026-12-01')]            # the whole period is passed to the engine, the window starts at From

@@ -60,6 +60,7 @@ class RunInput(BaseModel):
     confirmed: bool = False
     allow_incomplete_range: bool = False
     use_stored_masters: dict[str,str] = Field(default_factory=dict)
+    part_period: bool = False        # a PART-PERIOD run (CLAUDE.md 6.60): date_from..date_to is the part to re-run; everything before it is carried forward
     window_days: int | None = None   # a WINDOW run (CLAUDE.md 6.59): match only the last N days, carry the earlier period forward; None = the full period
 
 class SnapshotInput(Confirm):
@@ -443,19 +444,34 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
         return {'ok':True,'report':report}
     def window_plan(s,data):
         """What a window run would do for this request: the first matched date and the run the earlier period is carried from, or why it cannot."""
+        if data.part_period:
+            try:plan=carry_forward.plan_part_period(s,data.date_from,data.date_to)
+            except carry_forward.WindowRunError as exc:return {'window_from':data.date_from.isoformat(),'error':str(exc)}
+            if plan['full']:return {'window_from':None,'note':plan['note']}
+            return {'window_from':plan['window_from'].isoformat(),'period_from':plan['date_from'].isoformat(),'base_run':plan['base_run'],'carried_days':plan['carried_days'],'matched_days':plan['matched_days']}
         if not data.window_days:return None
         start=carry_forward.window_start(data.date_from,data.date_to,data.window_days)
         if start is None:return {'window_from':None,'note':'The window covers the whole period, so this is an ordinary full run.'}
         try:base=carry_forward.find_base_run(s,data.date_from,start)
         except carry_forward.WindowRunError as exc:return {'window_from':start.isoformat(),'error':str(exc)}
         return {'window_from':start.isoformat(),'base_run':base.id,'carried_days':(start-data.date_from).days,'matched_days':(data.date_to-start).days+1}
+    def sub_period_error(s,data):
+        """The reason this request would leave the pages showing only a slice of the period (CLAUDE.md 6.60), or None."""
+        run_from=data.date_from
+        if data.part_period:
+            try:plan=carry_forward.plan_part_period(s,data.date_from,data.date_to)
+            except carry_forward.WindowRunError:return None            # its own error is shown by the window plan
+            if not plan['full']:run_from=plan['date_from']
+        try:carry_forward.check_not_sub_period(s,run_from,data.date_to)
+        except carry_forward.SubPeriodRunError as exc:return str(exc)
+        return None
     def preflight(s,data):
         if data.date_from>data.date_to:raise HTTPException(422,'Start date must precede end date.')
         dates=coverage.all_source_dates(cfg())
-        win=carry_forward.window_start(data.date_from,data.date_to,data.window_days) if data.window_days else None
+        win=data.date_from if data.part_period else (carry_forward.window_start(data.date_from,data.date_to,data.window_days) if data.window_days else None)
         problems=coverage.range_problems(dates,win or data.date_from,data.date_to)      # a window run only needs the window's sources
         checks=master_files.preflight_masters(cfg(),s,raise_on_failure=False)
-        return {'warnings':[coverage.range_warning(*p) for p in problems],'axis_note':coverage.axis_parking_note(dates,win or data.date_from,data.date_to),'masters':clean([{'master':c.master,'problems':c.problems,'stored_available':masters.current_version(s,c.master) is not None} for c in checks if c.problems]),'window':window_plan(s,data)}
+        return {'warnings':[coverage.range_warning(*p) for p in problems],'axis_note':coverage.axis_parking_note(dates,win or data.date_from,data.date_to),'masters':clean([{'master':c.master,'problems':c.problems,'stored_available':masters.current_version(s,c.master) is not None} for c in checks if c.problems]),'window':window_plan(s,data),'subperiod_error':sub_period_error(s,data)}
     @app.get(prefix+'/runs')
     def run_history(u=Depends(signed_in),s=Depends(db)):
         # Older snapshots can store one business date, whereas legacy run_history expects a pair.
@@ -494,15 +510,21 @@ def register(app, *, db, signed_in, cfg, factory, clean, prefix, period, sheet, 
             if not m['stored_available'] or not data.use_stored_masters.get(m['master'],'').strip():raise HTTPException(422,f"Resolve master {m['master']} or explicitly authorize its stored version with a reason.")
         if not run_lock.acquire(blocking=False):raise HTTPException(409,'A run is already starting in this API process.')
         if s.query(Run.id).filter_by(status='running').first():run_lock.release();raise HTTPException(409,'A running or stalled run already exists; nothing has been queued.')
-        window_from=None
-        if data.window_days:
+        window_from=None;run_from=data.date_from
+        if data.part_period:
+            try:plan=carry_forward.plan_part_period(s,data.date_from,data.date_to)
+            except carry_forward.WindowRunError as exc:run_lock.release();raise HTTPException(422,str(exc))
+            if not plan['full']:run_from=plan['date_from'];window_from=plan['window_from']
+        elif data.window_days:
             plan=window_plan(s,data)
             if plan and plan.get('error'):run_lock.release();raise HTTPException(422,plan['error'])
             window_from=carry_forward.window_start(data.date_from,data.date_to,data.window_days)
+        try:carry_forward.check_not_sub_period(s,run_from,data.date_to)         # CLAUDE.md 6.60: never a run that leaves the pages showing only a slice
+        except carry_forward.SubPeriodRunError as exc:run_lock.release();raise HTTPException(422,str(exc))
         actor=u.display_name
         def work():
             session=factory()
-            try:runs.run_reconciliation(cfg(),session,data.date_from,data.date_to,triggered_by=actor,use_stored_masters=data.use_stored_masters or None,window_from=window_from)
+            try:runs.run_reconciliation(cfg(),session,run_from,data.date_to,triggered_by=actor,use_stored_masters=data.use_stored_masters or None,window_from=window_from)
             except Exception:LOG.exception('Reconciliation worker failed; inspect persisted run history')
             finally:session.close();run_lock.release()
         threading.Thread(target=work,daemon=False,name='mop-reconciliation').start()

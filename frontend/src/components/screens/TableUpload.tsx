@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { toast } from "sonner";
-import { api, type Row } from "../../lib/api";
+import { api, download, type Row } from "../../lib/api";
 import { useWorkspace } from "../Workspace";
 import { Button, Modal, Pill } from "../ui";
 import { Grid } from "./shared";
@@ -70,6 +70,14 @@ export function TableUpload({ kind, close, done }: { kind: "bills" | "transactio
           ? "Rows that pass are applied; a row that fails stays open and is listed with its reason."
           : "One rejected row applies nothing."}
       </p>
+      <p>
+        <Button
+          variant="secondary"
+          onClick={() => download(`/exceptions/${kind}/template`).catch((e) => toast.error(e instanceof Error ? e.message : "The template could not be downloaded."))}
+        >
+          Download the blank template
+        </Button>
+      </p>
       <div className="upload-pick">
         <input
           ref={input}
@@ -126,7 +134,11 @@ export function TableUpload({ kind, close, done }: { kind: "bills" | "transactio
               {result.rejected ? ` ${n0(result.rejected)} rejected row${result.rejected === 1 ? "" : "s"} will stay open.` : ""}
             </label>
           ) : result.rejected ? (
-            <p className="alert alert-danger">Nothing can be applied while any row is rejected. Correct the file and check it again.</p>
+            <p className="alert alert-danger">
+              {kind === "bills"
+                ? "No row of this file can be applied, so nothing was written. The Reason column says why for each row (for example a bill or transaction that is already matched, a store that differs, or amounts that do not add up)."
+                : "Nothing can be applied while any row is rejected. Correct the file and check it again."}
+            </p>
           ) : null}
         </>
       ) : null}

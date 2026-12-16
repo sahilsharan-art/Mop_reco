@@ -13,8 +13,9 @@ export function RunsPage() {
   const { data } = useSuspenseQuery(screenQuery("/runs", 10000));
   const table = data as TableData & { starting: boolean; window_days?: number | null };
   const windowDays = table.window_days ?? null;
-  const [mode, setMode] = useState<"window" | "full">("window");
+  const [mode, setMode] = useState<"part" | "window" | "full">("part");
   const useWindow = windowDays != null && mode === "window";
+  const usePart = mode === "part";
   const [lo, setLo] = useState(filter.date_from);
   const [hi, setHi] = useState(filter.date_to);
   const [check, setCheck] = useState<Row | null>(null);
@@ -35,6 +36,7 @@ export function RunsPage() {
           allow_incomplete_range: override,
           use_stored_masters: stored,
           window_days: useWindow ? windowDays : null,
+          part_period: usePart,
         }),
       });
       if (start) {
@@ -104,24 +106,25 @@ export function RunsPage() {
             }}
           />
         </label>
-        {windowDays != null ? (
-          <label>
-            What to reconcile
-            <select
-              value={mode}
-              onChange={(e) => {
-                setMode(e.target.value as "window" | "full");
-                setCheck(null);
-                setConfirmed(false);
-              }}
-            >
+        <label>
+          What to reconcile
+          <select
+            value={mode}
+            onChange={(e) => {
+              setMode(e.target.value as "part" | "window" | "full");
+              setCheck(null);
+              setConfirmed(false);
+            }}
+          >
+            <option value="part">Part period: From to To only (earlier period kept as it is)</option>
+            {windowDays != null ? (
               <option value="window">
                 Last {windowDays} days only (earlier period carried forward)
               </option>
-              <option value="full">Full period (re-match everything)</option>
-            </select>
-          </label>
-        ) : null}
+            ) : null}
+            <option value="full">Full period (re-match everything)</option>
+          </select>
+        </label>
         <Button
           variant="secondary"
           busy={busy}
@@ -138,7 +141,10 @@ export function RunsPage() {
               {w}
             </div>
           ))}
-          {useWindow && check["window"] ? (
+          {check["subperiod_error"] ? (
+            <div className="alert alert-danger">{String(check["subperiod_error"])}</div>
+          ) : null}
+          {(useWindow || usePart) && check["window"] ? (
             (check["window"] as Row)["error"] ? (
               <div className="alert alert-warning">
                 {String((check["window"] as Row)["error"])}
@@ -148,6 +154,7 @@ export function RunsPage() {
                 Matching {String((check["window"] as Row)["matched_days"])} days
                 from {String((check["window"] as Row)["window_from"])}. The{" "}
                 {String((check["window"] as Row)["carried_days"])} earlier days
+                {(check["window"] as Row)["period_from"] ? ` (from ${String((check["window"] as Row)["period_from"])})` : ""}
                 are carried forward from run{" "}
                 {String((check["window"] as Row)["base_run"])} and are not
                 matched again. If anything in the earlier period changed, choose
@@ -212,7 +219,8 @@ export function RunsPage() {
             disabled={
               running ||
               !confirmed ||
-              (useWindow && Boolean((check?.["window"] as Row | undefined)?.["error"])) ||
+              ((useWindow || usePart) && Boolean((check?.["window"] as Row | undefined)?.["error"])) ||
+              Boolean(check?.["subperiod_error"]) ||
               (warnings.length > 0 && !override) ||
               masters.some(
                 (m) =>

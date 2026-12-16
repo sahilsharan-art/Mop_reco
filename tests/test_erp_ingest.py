@@ -263,3 +263,43 @@ def test_a_run_uses_a_pull_made_hours_ago_and_reads_only_what_is_new(wh, monkeyp
 def test_the_config_turns_reuse_on_and_the_fetch_never_reuses():
     assert erp_ingest.reuse_pull_hours(CONFIG) == 20
     assert 'reuse_hours=0' in (Path(__file__).resolve().parents[1] / "scripts" / "erp_daily_fetch.py").read_text(encoding="utf-8")
+
+
+# --- a window / part-period run does not re-read the days it carries (CLAUDE.md 6.62) ----------------------------------
+
+def test_days_before_the_window_are_kept_as_pulled_but_a_missing_one_is_still_read(tmp_path):
+    days = [date(2026, 10, 20), date(2026, 11, 10), date(2026, 11, 20), date(2026, 11, 22)]
+    part = tmp_path
+    (part / "2026-10-20.parquet").write_bytes(b"x"); (part / "2026-11-10.parquet").write_bytes(b"x")      # stored copies exist
+    manifest = {"days": {"2026-10-20": {"rows": 5}, "2026-11-10": {"rows": 5}, "2026-11-20": {"rows": 5}}}      # 11-22 was never pulled
+    plain = erp_ingest.days_to_pull(days, manifest, TODAY, 65, part)
+    assert date(2026, 10, 20) in plain and date(2026, 11, 10) in plain                                          # a plain run reads every day in the window again
+    frozen = erp_ingest.days_to_pull(days, manifest, TODAY, 65, part, frozen_before=date(2026, 11, 20))
+    assert frozen == [date(2026, 11, 20), date(2026, 11, 22)]                                                   # only the window's own days
+    # a day before the window that was never pulled, or whose stored copy has gone, is still read: nothing is taken from a day that is not there
+    (part / "2026-11-10.parquet").unlink()
+    manifest["days"].pop("2026-10-20")
+    assert erp_ingest.days_to_pull(days, manifest, TODAY, 65, part, frozen_before=date(2026, 11, 20)) == days
+    # an empty day needs no stored copy
+    manifest["days"]["2026-10-20"] = {"rows": 0}; manifest["days"]["2026-11-10"] = {"rows": 0}
+    assert erp_ingest.days_to_pull(days, manifest, TODAY, 65, part, frozen_before=date(2026, 11, 20)) == [date(2026, 11, 20), date(2026, 11, 22)]
+
+
+def test_a_window_run_reads_only_its_own_days_and_says_what_it_kept(wh, monkeypatch):
+    fake = use(monkeypatch, Erp(POS_FULL, bills_on(datetime(2026, 11, 5)) + bills_on(datetime(2026, 11, 22))))
+    erp_ingest.ingest_pos_from_erp(CONFIG, None, "2026-11-05", "2026-11-19", today=TODAY, reuse_hours=0)       # earlier, an ordinary pull of every day
+    before = len(fake.data_queries())
+    df, report = erp_ingest.ingest_pos_from_erp(CONFIG, None, "2026-11-05", "2026-11-22", today=TODAY, reuse_hours=0, frozen_before="2026-11-20")
+    pulled = {p[0].date() for p in fake.data_queries()[before:]}
+    assert min(pulled) == date(2026, 11, 20) and date(2026, 11, 5) not in pulled and len(pulled) == 3          # 20, 21, 22
+    assert len(df) == 2 * len(BILLS)                                                                           # the carried day is still in the data
+    assert report.breakdown["erp_kept_earlier_days"] == 15 and any("not read again" in n for n in report.notes)
+
+
+def test_without_frozen_before_nothing_changes_and_the_setting_can_restore_the_old_rule():
+    assert erp_ingest.pull_earlier_in_window_runs(CONFIG) is False
+    class C:   # a configuration that turns the old rule back on
+        raw = {"erp": {"window_run_pull_earlier": True}}
+    assert erp_ingest.pull_earlier_in_window_runs(C) is True
+    src = (Path(__file__).resolve().parents[1] / "app" / "mop_reco" / "runs.py").read_text(encoding="utf-8")
+    assert "window_from is not None and not erp_ingest_mod.pull_earlier_in_window_runs(config)" in src

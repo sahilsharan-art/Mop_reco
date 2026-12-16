@@ -89,14 +89,29 @@ def _protect_file_baseline(part_dir: Path, source: str):
         logger.info(f"erp ingest[{source}]: copied the file-derived partitions to {baseline} before the first ERP pull")
 
 
-def days_to_pull(days: list, manifest: dict, today: date, rereads: int, part_dir: Path, reuse_hours: float = 0, now: datetime = None) -> list:
+def pull_earlier_in_window_runs(config: Config) -> bool:
+    """False (the default): a window / part-period run does NOT read again from the ERP the days before its window (CLAUDE.md 6.62). True = the
+    original rule (every day inside `reread_days` is read again, which costs about 3 minutes a day)."""
+    return bool(((config.raw or {}).get("erp") or {}).get("window_run_pull_earlier", False))
+
+
+def days_to_pull(days: list, manifest: dict, today: date, rereads: int, part_dir: Path, reuse_hours: float = 0, now: datetime = None,
+                 frozen_before: date = None) -> list:
     """Which dates must be read from the ERP now: inside the platform's re-read window, never pulled by this reader, or whose cached
-    partition has gone missing. Everything else comes from the cache."""
+    partition has gone missing. Everything else comes from the cache.
+
+    `frozen_before` (a window / part-period run, CLAUDE.md 6.59 / 6.62): a day before it is NOT read again merely for being inside the re-read
+    window - its results are carried from the base run and are never matched again, so a fresh read would change nothing in the run. It is still read
+    when it was never pulled by this reader or when its stored partition has gone missing: nothing is ever taken from a day that is not there."""
     cutoff = today - timedelta(days=rereads)
     now = now or datetime.now()
     out = []
     for d in days:
         entry = manifest["days"].get(d.isoformat())
+        if frozen_before is not None and d < frozen_before:
+            if entry is None or (int(entry.get("rows", 0)) > 0 and not (part_dir / f"{d.isoformat()}.parquet").is_file()):
+                out.append(d)
+            continue
         reusable = (entry is not None and d >= cutoff and reuse_hours > 0 and _pulled_within(entry, now, reuse_hours)
                     and (int(entry.get("rows", 0)) == 0 or (part_dir / f"{d.isoformat()}.parquet").is_file()))
         if reusable:
@@ -117,7 +132,7 @@ def _pulled_within(entry: dict, now: datetime, hours: float) -> bool:
 
 def ingest_pos_from_erp(config: Config, session, date_from, date_to, on_progress=None, today: date = None,
                         statement_timeout_s: int = None, retries: int = 0, retry_wait_s: int = 60, skip_failed: bool = False,
-                        reuse_hours: float = None) -> tuple:
+                        reuse_hours: float = None, frozen_before=None) -> tuple:
     """`retries`, `retry_wait_s`, `skip_failed` and `statement_timeout_s` exist for the unattended morning fetch (scripts/erp_daily_fetch.py): a day whose
     read fails (a timeout on the shared ERP server) is read again on a fresh connection; a day that still fails is SKIPPED and named in
     `report.breakdown['erp_failed_days']` - its earlier partition and manifest entry are left untouched, so the next fetch reads it again. A reconciliation run
@@ -134,8 +149,17 @@ def ingest_pos_from_erp(config: Config, session, date_from, date_to, on_progress
     part_dir.mkdir(parents=True, exist_ok=True)
     _protect_file_baseline(part_dir, "pos_bill_wise")
     manifest = _load_manifest(part_dir)
-    need = days_to_pull(days, manifest, today, reread_days(config), part_dir, reuse_pull_hours(config) if reuse_hours is None else reuse_hours)
-    logger.info(f"erp ingest[pos]: {len(days)} dates in range; reading {len(need)} from the ERP, {len(days) - len(need)} from the warehouse cache")
+    frozen_before = _as_date(frozen_before) if frozen_before is not None else None
+    need = days_to_pull(days, manifest, today, reread_days(config), part_dir, reuse_pull_hours(config) if reuse_hours is None else reuse_hours,
+                        frozen_before=frozen_before)
+    kept_earlier = 0
+    if frozen_before is not None:
+        # days a plain run would have read again (inside the re-read window, not pulled within the reuse hours) that this window run keeps as stored
+        plain = set(days_to_pull(days, manifest, today, reread_days(config), part_dir,
+                                 reuse_pull_hours(config) if reuse_hours is None else reuse_hours))
+        kept_earlier = len(plain - set(need))
+    logger.info(f"erp ingest[pos]: {len(days)} dates in range; reading {len(need)} from the ERP, {len(days) - len(need)} from the warehouse cache"
+                + (f" ({kept_earlier} day(s) before {frozen_before} kept as last pulled: a window run does not re-read what it carries)" if kept_earlier else ""))
 
     pulled_rows = 0
     failed_days: list = []
@@ -198,10 +222,14 @@ def ingest_pos_from_erp(config: Config, session, date_from, date_to, on_progress
     report = ingest._pos_report_from_df(df, files, meta, sheet_row_counts={}, warehouse_paths=warehouse_paths, rows_without_date=0,
                                         from_warehouse=not need, supersede_report=None, files_missing_optional=None)
     report.breakdown["erp_failed_days"] = failed_days
+    report.breakdown["erp_kept_earlier_days"] = kept_earlier
     if failed_days:
         report.notes.append(f"{len(failed_days)} date(s) could not be read from the ERP and were left as they were: {', '.join(failed_days)}.")
     report.notes.append(f"Source: the ERP (gold_mop.pos_bill_lines), read-only. {len(need)} date(s) read from the ERP now "
                         f"({pulled_rows:,} lines), {len(days) - len(need)} from the warehouse cache of earlier ERP reads.")
+    if kept_earlier:
+        report.notes.append(f"{kept_earlier} POS day(s) before {frozen_before} were not read again from the ERP (a window run carries that period; "
+                            "the daily ERP fetch, or a full-period run, refreshes them).")
     return df, report
 
 
